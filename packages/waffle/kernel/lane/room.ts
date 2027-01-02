@@ -95,13 +95,16 @@ function clear({ bytes, words }: Bytes, parts: readonly Part[], args: Args): voi
   }
 }
 
+/** Descriptors that a message takes along are numbers for the core, unlike its bytes and its address. */
+const isStaged = (call: string, { kind, bytes }: Part): boolean =>
+  kind === STAGED.get(call) && (kind !== Kind.Input || bytes === 1)
 /** An address goes over the stage, and its length is in the room. */
 const inRoom = (part: Part): Part =>
   part.kind === Kind.Sized
     ? { ...part, kind: Kind.Fixed, at: part.count, bytes: LENGTH_BYTES }
     : part
 export function copiesOf(call: string, shape: Shape): Copies {
-  const parts = shape.parts.filter(({ kind }) => kind !== STAGED.get(call)).map(inRoom)
+  const parts = shape.parts.filter((part) => !isStaged(call, part)).map(inRoom)
   const tells = parts.filter(({ kind }) => TELLS.has(kind))
   const clears = TELLS_ALL.has(call) ? tells : []
   const names = parts.filter((part) => NAMES.has(part.kind) && !clears.includes(part))

@@ -4,11 +4,14 @@ import { unix } from "../../../core/socket-steps.ts"
 import { Domain } from "../../../../../kernel/tables/sockets.ts"
 import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import type { Task } from "../../../../../kernel/worker/task/task.ts"
-import type { Beside } from "../../beside.ts"
-import { Sockets } from "../../sockets.ts"
+import { Callers } from "../../../callers.ts"
+import type { Beside, Someone } from "../../beside.ts"
+import { Sockets, type WithFiles } from "../../sockets.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 
 const MOST_BYTES = 65_536
+/** So much finds room beside the other arguments of the call. */
+const MOST_WITH_FILES = 4096
 
 export class Program {
   private readonly beside: Beside
@@ -22,6 +25,14 @@ export class Program {
   }
   get pid(): number {
     return this.task.pid
+  }
+  /** Its calls for files. */
+  get files(): Someone {
+    return this.beside.programIn(this.task.slot)
+  }
+  /** The end to read from and the one to write to. */
+  pipe(): readonly [number, number] {
+    return new Callers(this.beside.world).pipe(this.task)
   }
   runAs(uid: number, gid: number): void {
     const { kernel } = this.beside.world
@@ -68,6 +79,13 @@ class Stream {
   }
   read(most = MOST_BYTES): Uint8Array | number {
     return this.sockets.receive(this.fd, most)
+  }
+  /** The files stay open for the program too. */
+  writeFiles(bytes: Uint8Array, files: readonly number[]): number {
+    return this.sockets.sendFiles(this.fd, bytes, files)
+  }
+  readFiles(room: number): WithFiles | number {
+    return this.sockets.receiveFiles(this.fd, MOST_WITH_FILES, room)
   }
   /** Its last byte is sent. */
   finish(): void {

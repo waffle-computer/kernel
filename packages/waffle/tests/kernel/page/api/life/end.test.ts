@@ -53,6 +53,15 @@ test("after a start that failed, the hooks still run, and the end tells only wha
   expect(ran).toEqual(["second", "first"])
   expect(runtimeAvailability().state).toBe("free")
 })
+test("what goes wrong in a system after its last save comes out at the end, and isn't called a loss", async () => {
+  const { runtime, resolve } = startLater({ filesystem: { storage: "opfs", name: "work" } })
+  resolve(machineOf(() => Promise.reject(new Error("late"))))
+  await runtime.filesystem.ready()
+  const failure = await runtime.dispose().catch((error: unknown) => error)
+  expect(String(failure)).toBe("Error: late")
+  expect((failure as { readonly code?: string }).code).toBeUndefined()
+  expect(runtimeAvailability().state).toBe("free")
+})
 test("a watch that a hook or a later call opens ends at once, and without an error", async () => {
   const { runtime } = makeRuntime({})
   await runtime.filesystem.ready()

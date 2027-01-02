@@ -14,6 +14,15 @@ use ground::tables::store::{Mode, head};
 use ground::text::Text;
 use ground::word::{Named, Own, Word};
 
+/// What the lock leaves to the module around it. No call here takes files from messages, so there is never one to close.
+#[unsafe(no_mangle)]
+fn finish_dropped(_: Locked) {
+    ground::trap()
+}
+/// This module closes no file, so whoever stops in one of its calls has left none half closed.
+#[unsafe(no_mangle)]
+fn finish_interrupted(_: Locked, _: Owner) {}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()

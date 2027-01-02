@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
+import { selectedCore } from "../host-reply.ts"
 import { chooseForFile } from "../scene.ts"
 import { START } from "../core/relatives.ts"
 import { forkChild } from "../processes.ts"
@@ -116,6 +117,30 @@ test("a job addressed to one Worker bypasses the queue", () => {
   other.jobs.finishJob(slot)
   expect(kernel.proc(slot, P.Job)).toBe(Job.None)
 })
+
+for (const state of [WorkerState.Dead, WorkerState.Off])
+  test(`a job for a Worker that is ${WorkerState[state]} waits in the queue for another one`, () => {
+    const { kernel, jobs, at, tasks, seat } = makeWorld()
+    jobs.begin()
+    const other = newWorker(kernel.memory, at, OTHER, tasks)
+    other.jobs.begin()
+    const stamp = kernel.restingSince(OTHER)
+    expect(jobs.retire(OTHER, stamp)).toBe(true)
+    const core = selectedCore(kernel)
+    // Once it is buried, another one may have its number.
+    if (state === WorkerState.Off) {
+      core.bury(OTHER)
+      core.revive(OTHER)
+    }
+    expect(kernel.words[WORKER_BASE + OTHER * W.WORDS + W.State]).toBe(state)
+    const { slot } = seat.proc
+    expect(core.sendJob(slot, OTHER, START)).toBe(true)
+    expect(jobs.queued).toBe(1)
+    jobs.addModule(START.module, START.kind)
+    expect(jobs.nextJob()).toBe(slot)
+    expect(kernel.takeJob(slot)).toEqual(START)
+    jobs.finishJob(slot)
+  })
 
 test("a job that needs an idle Worker waits only when queuing is allowed", () => {
   const { jobs, kernel, seat } = makeWorld()

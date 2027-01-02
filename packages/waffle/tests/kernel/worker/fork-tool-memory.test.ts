@@ -15,8 +15,12 @@ import { sh } from "./driver.ts"
 import { madeCopies, NO_MEMORY } from "./made-copies.ts"
 
 const KILLED = 137
-/** What a shell ends with that can't fork. */
-const CANNOT_FORK = 2
+/** What `bash` ends with that can't fork. */
+const CANNOT_FORK = 254
+/** Its copies are in files of their own, so nobody asks for them before it forks. Those of `dash` are there as soon as it starts. */
+const BASH = "/usr/bin/bash"
+const bash: typeof sh = (host, script, more) =>
+  sh(host, script, { argv: [BASH, "-c", script], ...more })
 /** Once as it is, once when this Worker has given up what it keeps, and then after each wait for the others. */
 const MOST_TRIES = 2 + ROOM_TRIES
 const REFUSALS = [
@@ -41,8 +45,8 @@ async function scene(
   let tries = 0
   const said: string[] = []
   const host: SuspendHost = await bootWith(
-    [{ id: "dash", path: "/usr/bin/dash", aliases: [] }],
-    () => `${RELEASE}/dash.wasm`,
+    [{ id: "bash", path: BASH, aliases: [] }],
+    () => `${RELEASE}/bash.wasm`,
     undefined,
     {
       diagnostic: (text) => {
@@ -57,7 +61,7 @@ async function scene(
   )
   // The first one runs until the second one does, so there are two instances. One is still kept while the next shell has the other.
   const waits = "while [ ! -e both ]; do :; done; echo both"
-  const both = await Promise.all([waits, ": >both"].map((script) => sh(host, script)))
+  const both = await Promise.all([waits, ": >both"].map((script) => bash(host, script)))
   expect(both.map(({ out }) => out)).toEqual(["both\n", ""])
   const before = Atomics.load(host.kernel.words, G.Exhausted)
   const asked = (): number => Atomics.load(host.kernel.words, G.Exhausted) - before
@@ -68,7 +72,7 @@ const WORKS = { out: "child\nafter\n", err: "", status: 0 }
 /** A shell that forks after it has said its number. */
 async function forking(host: SuspendHost) {
   const number = Promise.withResolvers<string>()
-  const ended = sh(host, `echo $$; ${FORKS}`, {
+  const ended = bash(host, `echo $$; ${FORKS}`, {
     atOnce: true,
     stdout: (bytes) => number.resolve(new TextDecoder().decode(bytes)),
   })
@@ -89,7 +93,7 @@ testReleased.each(REFUSALS)(
     const { host, tries, said, asked } = await scene(refusal, (_, { slots }) => slots.held > 0)
     expect(host.slots.held).toBeGreaterThan(0)
     const left = spyOn(host.slots, "leftBehind")
-    expect(await sh(host, FORKS)).toMatchObject(WORKS)
+    expect(await bash(host, FORKS)).toMatchObject(WORKS)
     // The next one that the engine refuses may be another Worker, so they all hear of it.
     expect([tries(), asked()]).toEqual([2, 1])
     // Each time there may be a memory that the engine has to collect.
@@ -102,7 +106,7 @@ testReleased.each(REFUSALS)(
   "it waits while the other Workers give up theirs, as %s",
   async (_how, refusal) => {
     const { host, tries, said, asked } = await scene(refusal, () => asked() < ROOM_TRIES)
-    expect(await sh(host, FORKS)).toMatchObject(WORKS)
+    expect(await bash(host, FORKS)).toMatchObject(WORKS)
     expect([tries(), asked()]).toEqual([MOST_TRIES, ROOM_TRIES])
     expect(said).toEqual([])
   },
@@ -110,9 +114,9 @@ testReleased.each(REFUSALS)(
 testReleased.each(REFUSALS)("it fails when there is never any, as %s", async (_how, refusal) => {
   const { host, tries, said } = await scene(refusal, () => true)
   for (const time of [1, 2]) {
-    const { out, err, status } = await sh(host, FORKS)
+    const { out, err, status } = await bash(host, FORKS)
     expect({ out, status }).toEqual({ out: "", status: CANNOT_FORK })
-    expect(err).toContain("Cannot fork")
+    expect(err).toContain("fork: ")
     expect(tries()).toBe(time * MOST_TRIES)
     expect(said).toHaveLength(time)
   }
@@ -120,7 +124,7 @@ testReleased.each(REFUSALS)("it fails when there is never any, as %s", async (_h
 })
 testReleased("two that wait for the same copies share the tries", async () => {
   const { host, tries } = await scene(NO_MEMORY, (count) => count < MOST_TRIES)
-  const both = await Promise.all([sh(host, FORKS), sh(host, FORKS)])
+  const both = await Promise.all([bash(host, FORKS), bash(host, FORKS)])
   for (const one of both) expect(one).toMatchObject(WORKS)
   expect(tries()).toBe(MOST_TRIES)
 })
@@ -132,12 +136,12 @@ testReleased("nobody tries again once the program that forks is killed", async (
   })
   const { pid, ended } = await forking(host)
   await waits.promise
-  await sh(host, `kill -9 ${pid}`)
+  await bash(host, `kill -9 ${pid}`)
   expect((await ended).status).toBe(KILLED)
   const before = tries()
   expect(before).toBeLessThan(MOST_TRIES)
   // The next one that forks starts anew, and its tries are all that there are.
-  expect((await sh(host, FORKS)).status).toBe(CANNOT_FORK)
+  expect((await bash(host, FORKS)).status).toBe(CANNOT_FORK)
   expect(tries()).toBe(before + MOST_TRIES)
   expect(said).toHaveLength(1)
   expect(auditKernel(host.kernel)).toEqual([])
@@ -154,14 +158,14 @@ testReleased(
     const left = spyOn(host.slots, "leftBehind")
     const { pid, ended } = await forking(host)
     await waits.promise
-    await sh(host, `kill -9 ${pid}`)
+    await bash(host, `kill -9 ${pid}`)
     expect((await ended).status).toBe(KILLED)
     lacking.resolve(false)
     while (left.mock.calls.length < 2) await Bun.sleep(1)
     // Whatever follows from it comes before the next turn.
     await Bun.sleep(1)
     expect([tries(), asked()]).toEqual([2, 0])
-    expect(await sh(host, FORKS)).toMatchObject(WORKS)
+    expect(await bash(host, FORKS)).toMatchObject(WORKS)
     expect([tries(), asked()]).toEqual([3, 0])
     expect(auditKernel(host.kernel)).toEqual([])
   },
@@ -188,7 +192,7 @@ testReleased.each([
     const starve = spyOn(host.kernel, "starve").mockImplementation(() => {
       if (!isTrying) goOn = toldToStop(host.kernel)
     })
-    expect((await sh(host, FORKS)).status).toBe(CANNOT_FORK)
+    expect((await bash(host, FORKS)).status).toBe(CANNOT_FORK)
     expect([tries(), starve.mock.calls.length]).toEqual([2, times])
     expect(said).toHaveLength(1)
   },

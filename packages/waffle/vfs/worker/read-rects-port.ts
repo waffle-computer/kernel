@@ -1,7 +1,8 @@
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { ReadRectsRequest } from "../../kernel/page/types/files.js"
 
-const ReadRectsPortMessageKind = Object.freeze({
+/** The page's half of the port, `kernel/page/api/pixels/port.ts`, uses the same ones. */
+export const ReadRectsPortMessageKind = Object.freeze({
   REQUEST: "readRects",
   REPLY: "readRectsReply",
   CLOSED: "closed",

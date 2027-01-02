@@ -97,8 +97,15 @@ export const turnsHostFaults = [
     "page-is-woken-and-tells-nobody-else",
     WOKEN,
     WAIT,
-    '  if (outcome === "ok") Atomics.notify(words, Head.LOCK, 1)\n',
-    "",
+    "Atomics.notify(words, Head.LOCK, 1)",
+    "void 0",
+  ),
+  fault(
+    "page-is-woken-and-leaves-the-new-holder-unmarked",
+    WOKEN,
+    WAIT,
+    'outcome === "ok" && noteWaiter(words) === NO_HOLDER',
+    'outcome === "ok" && Atomics.load(words, Head.LOCK) === NO_HOLDER',
   ),
   silentRecovery,
 ]

@@ -12,10 +12,10 @@ import { digestOf, PROGRAM, REFUSED, runIn, saved, UNREAD, withOptions } from ".
 
 import { withTraps } from "./trapping-copies.ts"
 
-const PATH = "/usr/bin/shell"
+export const PATH = "/usr/bin/shell"
 export const COPY = "/work/mine"
-const USUAL = "shell.fork.wasm"
-const REST = "shell.fork-rest.wasm"
+export const USUAL = "shell.fork.wasm"
+export const REST = "shell.fork-rest.wasm"
 export const TOOL = "wafflify.wasm"
 /** The first fork needs only the usual file, and the second one needs both. */
 const SCRIPT = "(echo below); x=$(echo got); echo $x"
@@ -32,7 +32,7 @@ export async function receiptOfBuild(): Promise<PreparedReceipt> {
 }
 const bytesOf = async (name: string): Promise<Uint8Array<ArrayBuffer>> =>
   new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer())
-const bytesOfShell = (): Promise<Uint8Array<ArrayBuffer>> => bytesOf("shell.wasm")
+export const bytesOfShell = (): Promise<Uint8Array<ArrayBuffer>> => bytesOf("shell.wasm")
 const answerWith = (bytes: Uint8Array<ArrayBuffer>): Response =>
   new Response(bytes, { headers: { "Content-Type": "application/wasm" } })
 export const packageOf = (prepared: PreparedReceipt, path = PATH): ProgramPackage => ({

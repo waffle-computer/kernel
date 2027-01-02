@@ -1,22 +1,24 @@
 //! What somebody has to bring before a call can be made: names and pages that are only on the disk, or room. The call changes nothing
-//! then. It notes here what it needs and says [`Refusal::Needs`]. The part beside the program asks the disk Worker for it with
+//! then. A mapping need goes to the local buffer owner. For other needs the caller asks the disk Worker with
 //! [`ask_disk`], waits with [`is_brought`], and makes the call again from its start.
 //!
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
-use crate::disk::keep_pages;
+use crate::disk::{keep_pages, pages_unneeded};
 use crate::loads::{is_disk_gone, put_question, refused};
+use crate::mappings::access::RESIZE;
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::{wait_alone, wait_on};
 use abi::layout::{Errno, LoadState, store};
 use abi::{Answer, LongAnswer, Numbered, Refusal, Reply, Stop};
-use ground::ids::{InodeId, Owner};
+use ground::ids::{InodeId, MemoryObjectId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
 use ground::tables::files::WaitSite;
 use ground::tables::global;
 use ground::tables::store::{Load, head};
+use ground::word::Named;
 
 /// What a call needs.
 #[derive(Clone, Copy)]
@@ -33,12 +35,17 @@ pub enum Need {
     Room(u32),
     /// Wait for the previous user of the load row to get its answer.
     Previous,
-    /// The disk is full, so it has to be tried again.
-    Save,
+    /// The disk is full, so it has to be tried again. For so many free pages, or with 0 for something else. Only the disk Worker looks at
+    /// that number, for what it does itself.
+    Save(u32),
+    /// Retry the file operation with this part's buffer and Busy.
+    Mapping(MemoryObjectId),
 }
 /// Beside the numbers for `Load::first`. No row ever has it.
 const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
+pub const MAPPING: i32 = PREVIOUS + 1;
+pub const TRANSFER: i32 = MAPPING + 1;
 /// Beside the count of pages that are needed together. Nobody asks for so many.
 const TOGETHER_BIT: u32 = 1 << 31;
 impl Need {
@@ -60,7 +67,8 @@ impl Need {
             }
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Previous => (None, PREVIOUS, 0),
-            Need::Save => (None, SAVE, 0),
+            Need::Save(pages) => (None, SAVE, pages),
+            Need::Mapping(part) => (None, MAPPING, part.word() as u32),
         };
         area.need_of().put(of);
         area.need_first().put(first);
@@ -77,6 +85,9 @@ const LEFT_OVER: u64 = 1;
 /// As [`OWN`], for pages that the call needs together.
 const TOGETHER: u64 = 2;
 const SAVED: u64 = 1 << u32::BITS;
+/// Only a thread's row has questions of one call alone. All that a Worker does for no process shares one row, so what it waits for has the
+/// question as well, above and below the bit of [`SAVED`].
+const QUESTION: u64 = !(OWN | LEFT_OVER | TOGETHER | SAVED);
 
 enum Requester {
     Thread,
@@ -98,6 +109,11 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
     let area = me.area();
+    // The caller must resolve mapping needs locally. A stale delivery must
+    // never be interpreted as a request for a page or consume a disk retry.
+    if matches!(area.need_first().get(), MAPPING | TRANSFER | RESIZE) {
+        return Err(Errno::EINVAL.into());
+    }
     // It may wait now, and what the page has told it is not for others.
     area.asker().put(None);
     if is_disk_gone() {
@@ -108,6 +124,11 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
         Requester::Worker => me.worker.load(),
     };
     let first = area.need_first().get();
+    // That save may need the room of the pages that stay for this thread, and would wait for its turn. Before the look at an earlier
+    // question, because the page may have asked for a page since then.
+    if first == SAVE && matches!(requester, Requester::Thread) {
+        pages_unneeded(me.slot);
+    }
     if let Some(what) = unanswered(me, row, area, first)? {
         return Ok(what);
     }
@@ -144,11 +165,32 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
         return Err(Errno::EIO.into());
     }
     wake_disk();
-    Ok(if count & TOGETHER_BIT != 0 {
+    let what = if count & TOGETHER_BIT != 0 {
         TOGETHER
     } else {
         OWN
+    };
+    Ok(match requester {
+        Requester::Thread => what,
+        Requester::Worker => what | question(row),
     })
+}
+/// What a Worker's row asks for, in the bits of [`QUESTION`]. Who asks for room has no file, and the answer is for so many pages.
+#[inline(always)]
+fn question(row: &Load) -> u64 {
+    const PART: u32 = (1 << 30) - 1;
+    const FIRST_AT: u32 = u32::BITS + 1;
+    const OF_AT: u32 = 2;
+    let of = match row.inode().get() {
+        Some(inode) => inode.word() as u32,
+        None => row.count().get(),
+    };
+    u64::from(row.first().get() & PART) << FIRST_AT | u64::from(of & PART) << OF_AT
+}
+/// Somebody else has taken the answer away since then, and has asked for something else. The caller looks again what it lacks.
+#[inline(always)]
+fn is_for_another(row: &Load, what: u64) -> bool {
+    what & SAVED == 0 && what != LEFT_OVER && what & QUESTION != question(row)
 }
 /// The Worker that published a question can stop before waking the disk. Whoever waits for that row must wake it too.
 #[inline(always)]
@@ -208,7 +250,12 @@ pub extern "C" fn is_brought(caller: u32, what: u64) -> Reply {
 #[unsafe(no_mangle)]
 pub extern "C" fn is_brought_alone(caller: u32, what: u64) -> Answer {
     let row = Caller::of(caller).worker.load();
-    let answered = is_answered(row, what).then(|| outcome_of(row, what));
+    let answered = is_answered(row, what).then(|| {
+        if is_for_another(row, what) {
+            return Ok(());
+        }
+        outcome_of(row, what)
+    });
     answered.transpose().map(|there| there.is_some()).into()
 }
 #[inline(always)]
@@ -227,6 +274,11 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
                 wait_on(locked, me.slot, global::disk_wait())
             })
         })?;
+        // The page that this thread has asked for before may come only now, and the save would wait for its room. Not in front of
+        // `wait_on`: in between the page could come and wake nobody. From here on this finds it, or the thread wakes and comes here again.
+        if what & SAVED != 0 {
+            pages_unneeded(me.slot);
+        }
         // It may have been before anybody could see who waits, and then nobody is woken.
         if !is_answered(row, what) {
             return Err(Stop::NotYet(seen));

@@ -12,6 +12,18 @@ const FOLDERS: readonly Order[] = ["/bin", "/dev", "/etc", "/tmp"].map((path) =>
   path,
 }))
 
+/** What starts programs or helps them, on a page that has nobody who runs one. */
+export const WITHOUT_WORKERS = {
+  serveGraphics: () => {},
+  dropGraphics: () => {},
+  compileAhead: () => Promise.resolve(),
+  placeCopies: () => {},
+  offerBytes: () => () => Promise.resolve(),
+  remember: () => {},
+  packedProblem: () => undefined,
+  openLanes: () => Promise.reject(new Error("no program can start here")),
+} satisfies Partial<Machine>
+
 export interface TestMachine extends Machine {
   /** Other programs, and root. */
   readonly beside: Beside
@@ -30,13 +42,7 @@ export function machineOf(
     beside,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     bring: () => Promise.resolve(-StoreErrno.IO),
-    serveGraphics: () => {},
-    dropGraphics: () => {},
-    compileAhead: () => Promise.resolve(),
-    placeCopies: () => {},
-    remember: () => {},
-    packedProblem: () => undefined,
-    openLanes: () => Promise.reject(new Error("no program can start here")),
+    ...WITHOUT_WORKERS,
     stop,
   }
 }

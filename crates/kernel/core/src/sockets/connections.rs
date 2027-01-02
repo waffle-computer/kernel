@@ -2,6 +2,7 @@
 //! on another computer when the gateway reports success.
 use super::names::{self, HOST, find, have_port, have_port_to_listen, is_path, kind_of, parse};
 use super::paths::at_path;
+use super::peers;
 use super::{
     AT_ONCE, Ways, connect_to, create, fail, give, never_waits, pending, socket_of, tell_listeners,
     wait, with_socket,
@@ -13,7 +14,7 @@ use crate::waits::{may_wait, wake_for, wake_waiters};
 use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::questions::Ready;
-use abi::{Answer, Refusal, Reply, Stop};
+use abi::{Answer, Reply, Stop};
 use ground::ids::{FileId, Owner, SocketId};
 use ground::lock::{self, Locked};
 use ground::tables::files::WaitSite;
@@ -23,17 +24,17 @@ use ground::tables::sockets::{Marks, Network, Shut, Socket};
 #[unsafe(no_mangle)]
 pub extern "C" fn listen(caller: u32, fd: i32, backlog: i32) -> Answer {
     with_socket(caller, fd, |me, caller, socket| {
-        start_listening(me, caller, socket, backlog).map_err(Refusal::from)
+        start_listening(me, socket, backlog)?;
+        // Each listen that succeeds says who the next clients are connected to.
+        if socket.row().domain().is(Domain::Unix) {
+            peers::remember(me, socket.row(), caller.process);
+        }
+        Ok(())
     })
     .into()
 }
 #[inline(always)]
-fn start_listening(
-    me: Locked,
-    caller: Caller,
-    socket: SocketId,
-    backlog: i32,
-) -> Result<(), Errno> {
+fn start_listening(me: Locked, socket: SocketId, backlog: i32) -> Result<(), Errno> {
     let row = socket.row();
     if row.kind().is(SocketType::Dgram) {
         return Err(Errno::ENOTSUP);
@@ -46,10 +47,7 @@ fn start_listening(
     if is_unix && row.name_length().is(0) {
         return Err(Errno::EINVAL);
     }
-    if is_unix {
-        // Each successful listen supplies the identity for future connects.
-        me.set(row.peer_pid(), caller.process.pid().get());
-    } else if is_new {
+    if is_new && !is_unix {
         have_port_to_listen(me, socket)?;
     }
     let was_full = row.queued().get() >= row.backlog().get();
@@ -246,7 +244,7 @@ impl Try {
         connect_to(me, socket, child, back, forth, None);
         connect_to(me, child, socket, forth, back, Some(self.me.process));
         if address.is_unix() {
-            me.set(row.peer_pid(), there.peer_pid().get());
+            peers::from_listener(me, row, there);
         } else {
             have_port(me, row, kind_of(row), address.port());
         }

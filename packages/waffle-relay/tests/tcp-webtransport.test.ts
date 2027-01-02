@@ -821,6 +821,8 @@ test("an open connection resets on abort, session end or revoke, and only a sess
         (opened) => opened.remote,
         (error: { code?: string }) => error.code,
       )
+      // A session closes its transport once it has the streams' aborts, later in this turn.
+      await nextTurn()
       expect({
         event,
         next,

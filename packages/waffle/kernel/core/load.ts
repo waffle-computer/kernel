@@ -12,7 +12,7 @@ type Compiled = Omit<CoreModules, keyof Tables>
  * One of another build can have the same tables and imports, such as an old one in a cache. It would work, but with the faults that
  * its build had.
  */
-function mustBeOurs(module: WebAssembly.Module): void {
+export function mustBeOurs(module: WebAssembly.Module): void {
   const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)
   if (section && new TextDecoder().decode(section) === KERNEL_BUILD) return
   throw new WebAssembly.LinkError("the kernel's module is of another build")

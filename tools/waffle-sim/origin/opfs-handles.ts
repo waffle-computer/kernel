@@ -65,6 +65,11 @@ export class OpfsClient {
     this.handles.add(handle)
   }
 
+  /** Firefox tells a live Worker to close every handle when it clears the site. */
+  closeAll(): void {
+    for (const handle of this.handles) handle.close()
+  }
+
   /** A handle closed itself: the client no longer holds it. */
   forget(handle: SyncHandle): void {
     this.handles.delete(handle)
@@ -121,15 +126,20 @@ export class SyncHandle {
     opened.client?.adopt(this)
   }
 
-  getSize(): number {
+  private requireOpen(): void {
+    if (this.closed) throw new DOMException("AccessHandle is closed", "InvalidStateError")
     this.opened.requireOpen()
+  }
+
+  getSize(): number {
+    this.requireOpen()
     this.opened.hooks.read?.(this.name)
     return this.opened.file.bytes.byteLength
   }
 
   read(into: Uint8Array, options?: { readonly at?: number }): number {
     const { file, hooks } = this.opened
-    this.opened.requireOpen()
+    this.requireOpen()
     hooks.read?.(this.name)
     const failed = hooks.failsRead?.(this.name, into.byteLength) ?? false
     if (failed === true) return FAILED_COUNT
@@ -142,7 +152,7 @@ export class SyncHandle {
 
   write(bytes: Uint8Array, options?: { readonly at?: number }): number {
     const { file, hooks } = this.opened
-    this.opened.requireOpen()
+    this.requireOpen()
     hooks.write?.(this.name)
     if (hooks.writesNothing?.(this.name)) return 0
     const at = options?.at ?? 0
@@ -156,7 +166,7 @@ export class SyncHandle {
 
   truncate(size: number): void {
     const { file, hooks } = this.opened
-    this.opened.requireOpen()
+    this.requireOpen()
     hooks.truncate?.(this.name, size)
     const next = new Uint8Array(size)
     next.set(file.bytes.subarray(0, Math.min(size, file.bytes.byteLength)))
@@ -164,7 +174,7 @@ export class SyncHandle {
   }
 
   flush(): void {
-    this.opened.requireOpen()
+    this.requireOpen()
     this.opened.hooks.flush?.(this.name)
   }
 

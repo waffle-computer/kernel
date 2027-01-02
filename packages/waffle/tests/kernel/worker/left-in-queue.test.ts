@@ -10,7 +10,7 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
-import type { Program } from "../../../kernel/worker/program.ts"
+import type { Compiled, Program } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -64,6 +64,15 @@ class Staying extends SuspendHost {
   gate = Promise.resolve()
   /** How many times it has looked at what a Worker has left. */
   looks = 0
+  /** A shell has its copies in its own file. This one looks there only once it needs them, as it would for those in a file of their own. */
+  private needsCopies = false
+  protected override loadCompanion(program: Program): void {
+    if (this.needsCopies) super.loadCompanion(program)
+  }
+  protected override awaitCompanion(p: Task, program: Program): number {
+    this.needsCopies = true
+    return super.awaitCompanion(p, program)
+  }
   protected override takeJob(mayQueue?: boolean): ReturnType<SuspendHost["takeJob"]> {
     return this.takes ? super.takeJob(mayQueue) : undefined
   }
@@ -230,6 +239,38 @@ test("a Worker that has taken over the queue also gets a program for its threads
   expect(host.counters.threads).toBeGreaterThan(0)
   other.stop()
   await bury(host, ENDING)
+  await goesOn(host)
+})
+test("an inherited thread waits for the numbered module even when the file is gone", async () => {
+  const host = await bootStaying()
+  const id = await install(
+    host,
+    rewriteInterruptsOwned(joins, { profile: InterruptProfile.Supervised }),
+  )
+  const program = host.programs.of(id)
+  let sent: Compiled | undefined
+  const { root } = await sceneOf(host)
+  const other = host.another(SuspendHost, {
+    share(compiled) {
+      if (compiled.id !== id) return
+      sent = compiled
+      host.image.vouched.compiled(id)
+      root.unlink(TOOL)
+    },
+    shareMemory: (known) => host.learnMemory(known),
+  })
+  try {
+    new WorkerJobs(host.kernel).addModule(id, Job.Exec)
+    const running = sh(host, TOOL)
+    await until(() => program.waiting.length > 0)
+    expect(program.work).toBeUndefined()
+    host.learn(sent!)
+    expect((await running).status).toBe(JOINED)
+    expect(host.counters.threads).toBeGreaterThan(0)
+  } finally {
+    other.stop()
+    await bury(host, ENDING)
+  }
   await goesOn(host)
 })
 test("a Worker that starts only after the page has cleaned up takes it too", async () => {

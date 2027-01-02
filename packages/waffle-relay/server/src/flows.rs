@@ -15,6 +15,8 @@ use serde::Serialize;
 pub struct FlowCounters {
     /// Upload bytes still held by the upload pump, including writes awaiting writability (A2).
     pub to_target: AtomicU64,
+    /// Upload bytes the target refused, which the relay dropped and never credits (group 1).
+    pub refused: AtomicU64,
     /// Download bytes handed to the carrier and not yet credited by the client (group 6, A4).
     pub to_client: AtomicU64,
     /// Target bytes read and not yet handed to the carrier (group 6, A4).
@@ -33,6 +35,7 @@ pub struct FlowCounters {
 #[serde(rename_all = "camelCase")]
 pub struct FlowSnapshot {
     pub to_target_bytes: u64,
+    pub refused_bytes: u64,
     pub to_client_bytes: u64,
     pub server_buffered_bytes: u64,
     pub target_read_bytes: u64,
@@ -42,10 +45,16 @@ pub struct FlowSnapshot {
 }
 
 impl FlowCounters {
+    /// The relay holds so much of the upload.
+    pub fn hold(&self, bytes: usize) {
+        self.to_target.store(bytes as u64, Ordering::Relaxed);
+    }
+
     fn snapshot(&self) -> FlowSnapshot {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         FlowSnapshot {
             to_target_bytes: read(&self.to_target),
+            refused_bytes: read(&self.refused),
             to_client_bytes: read(&self.to_client),
             server_buffered_bytes: read(&self.server_buffered),
             target_read_bytes: read(&self.target_read),

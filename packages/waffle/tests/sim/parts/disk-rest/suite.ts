@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
-import { CHANGES, checks } from "../../lock/changes.ts"
+import { kernelFile } from "../../disk/sources.ts"
+import { change, CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { Act, actorOf, actorsOf, MOST_WRITERS, type RestPlan, type Writer } from "./plan.ts"
 import { RestExtra, RestMoment, RestProperty } from "./properties.ts"
@@ -48,6 +49,16 @@ function* smaller(plan: RestPlan): Generator<RestPlan> {
 }
 /** The disk Worker's loop names them for what it does with an open file. */
 const NOT_HERE = { setInterval: null, clearInterval: null } as const
+/**
+ * The disk Worker and a page that is left ask all rows first whether a mapped file has more than its pages. Nothing is mapped here, and
+ * each row takes a microsecond. With all 1024 the programs would be done before the look that they are to disturb.
+ */
+const fewRowsForMappedFiles = change(
+  "few-rows-for-mapped-files",
+  kernelFile("tables", "part-rows.ts"),
+  "part <= MAX_MEMORY_OBJECTS;",
+  "part <= 2;",
+)
 
 export const diskRest: Recipe<RestPlan> = {
   name: "disk-rest",
@@ -60,7 +71,7 @@ export const diskRest: Recipe<RestPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(RestMoment),
-  changes: CHANGES,
+  changes: CHANGES.concat(fewRowsForMappedFiles),
   globals: {
     names: checks.names.concat(Object.keys(NOT_HERE)),
     valuesFor: (plan) => ({ ...checks.valuesFor(plan), ...NOT_HERE }),

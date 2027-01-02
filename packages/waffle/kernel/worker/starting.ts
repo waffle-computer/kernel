@@ -1,4 +1,7 @@
 /** From the name of a program to its file, and to what is in there. */
+import { checkImportSection } from "../../memory/declarations.ts"
+import { SharedMemoryAdmissionError } from "../../memory/shared-memory-refusal.js"
+import { checkImport } from "../abi/wanted.ts"
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
@@ -10,7 +13,7 @@ import { Unfinished } from "./task/unfinished.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import type { KnownPrograms } from "./known-programs.ts"
-import { Program } from "./program.ts"
+import type { Program } from "./program.ts"
 import {
   type Contents,
   isWasm,
@@ -23,6 +26,31 @@ import {
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
 
+/**
+ * Before a caller gives up its instance, even when another Worker compiles the program. Answers 0, how many bytes of the file it
+ * needs, or why the program can't run.
+ */
+export function checkImports(bytes: Uint8Array, size = bytes.length): number | Error {
+  try {
+    return checkImportSection(bytes, size, checkImport)
+  } catch (error) {
+    if (
+      error instanceof WebAssembly.CompileError ||
+      error instanceof SharedMemoryAdmissionError ||
+      error instanceof TypeError
+    )
+      return error
+    throw error
+  }
+}
+
+/** Adoption checks imports too. A failure for lack of memory or another temporary cause says nothing. */
+function checkedImports(program: Program): boolean | undefined {
+  if (program.module) return true
+  if (program.failure === ENOEXEC) return false
+  return program.importsAllowed
+}
+
 /** What a call that starts a program has found out. When it has to wait it is made again, and goes on from here. */
 export class Starting {
   /** What to start. A script puts its interpreter here. */
@@ -32,6 +60,7 @@ export class Starting {
   /** While it waits for room for the program's memory. */
   rounds: Rounds | undefined
   private found: Program | undefined
+  private isKeptBack = false
   /** Which of the names it is at. */
   private at = 0
   /** How many scripts were on the way from there. */
@@ -73,6 +102,14 @@ export class Starting {
   /** What to start, once that is certain. While it is compiled it can turn out to be a copy of another one. */
   get program(): Program | undefined {
     return this.found?.toRun
+  }
+  /** This Worker keeps enough back for the program to begin here after all. */
+  get canComeBack(): boolean {
+    return this.isKeptBack
+  }
+  /** Notes whether it does. */
+  keepsBack(isEnough: boolean): void {
+    this.isKeptBack = isEnough
   }
   /** Goes on with the interpreter that a script names in `head`. Answers 0, or why it can't. */
   interpret(head: Uint8Array): number {
@@ -150,6 +187,8 @@ export class ProgramFinder {
     private readonly budget: MemoryBudget,
     private readonly elsewhere: ProgramsElsewhere | undefined,
     private readonly needsFile: (p: Task, program: Program) => boolean,
+    /** Tells why a program can't run. */
+    private readonly tell: (program: Program, why: Error) => void,
   ) {
     this.files = programsFor(calls)
   }
@@ -179,7 +218,7 @@ export class ProgramFinder {
 
   /** The program in a file that is open. */
   programIn({ contents, key }: ProgramFile): Program {
-    const known = contents.pending ? this.inImage(contents.pending.facts) : NONE
+    const known = contents.pending ? this.knownNumber(contents.pending.facts) : NONE
     return known === NONE ? this.programs.in(key) : this.programs.of(known)
   }
 
@@ -207,22 +246,58 @@ export class ProgramFinder {
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     const { pending } = file.contents
     if (pending) return this.arrived(p, start, pending)
-    const head = file.read(HEAD_BYTES, this.calls.caller ?? p)
+    const adapted = start.hasAdapter ? this.programs.in(file.key) : undefined
+    if (adapted) {
+      const allowed = checkedImports(adapted)
+      if (allowed !== undefined)
+        return file.contents.check() || (allowed ? start.finds(adapted) : -ENOEXEC)
+    }
+    const waiter = this.calls.caller ?? p
+    const head = file.read(HEAD_BYTES, waiter)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
-    // The Worker that answers lanes compiles it, and gets its file. So it has no number here, whatever it is.
-    if (start.hasAdapter) return start.finds(new Program(file.key, NONE))
-    return start.finds(this.programs.in(file.key))
+    if (!adapted) return start.finds(this.programs.in(file.key))
+    return this.checkFile(adapted, file, head, waiter) || start.finds(adapted)
   }
-  /** Looks at the open file again, until its contents are there or it is one of the image. */
+  /** An adapter belongs to this open file version. Read through the imports, leaving the code to the lane. */
+  private checkFile(program: Program, file: ProgramFile, head: Uint8Array, waiter: Task): number {
+    const { size } = file.contents
+    let bytes = head
+    for (;;) {
+      const result = checkImports(bytes, size)
+      if (typeof result !== "number" || result === 0)
+        return file.contents.check() || this.settle(program, result)
+      const more = file.read(Math.max(result, bytes.length * 2), waiter)
+      if (typeof more === "number") return more
+      if (more.length < result) return file.contents.check() || -ENOEXEC
+      bytes = more
+    }
+  }
+  /** Whether this program, of which all bytes are here, may start: 0 or `-ENOEXEC`. They are looked at once. */
+  checkWhole(program: Program, bytes: Uint8Array): number {
+    const allowed = checkedImports(program)
+    if (allowed === undefined) return this.settle(program, checkImports(bytes))
+    return allowed ? 0 : -ENOEXEC
+  }
+  /** Keeps what `checkImports` has found out about a program, and tells of a refusal. */
+  private settle(program: Program, result: number | Error): number {
+    program.importsAllowed = result === 0
+    if (program.importsAllowed) return 0
+    // For good. Else somebody could still compile it, only to refuse it and tell of it once more.
+    program.failure = ENOEXEC
+    if (typeof result !== "number") this.tell(program, result)
+    return -ENOEXEC
+  }
+  /** Looks at the open file again, until its contents are there or its program is known. */
   private arrived(p: Task, start: Starting, contents: StoredContents): number {
     const now = contents.now()
     if (typeof now === "number") return now
-    const known = this.inImage(now)
-    if (known !== NONE)
-      return start.finds(
-        start.hasAdapter ? new Program(contents.key, NONE) : this.programs.of(known),
-      )
+    const known = this.knownNumber(now)
+    if (known !== NONE) {
+      const program = this.programs.of(known)
+      if (!start.hasAdapter) return start.finds(program)
+      return this.checkWhole(program, this.calls.image.bytesOf(known)) || start.finds(program)
+    }
     if (now.source) return this.files.bring(now.handle, start.by)
     return start.opens(this.stored(p, now, start.by))
   }
@@ -240,11 +315,14 @@ export class ProgramFinder {
 
   /** The program in a file, when that is certain without a look into it. */
   private knownIn(file: ProgramFacts): Program | undefined {
-    const program = this.inImage(file)
+    const program = this.knownNumber(file)
     return program === NONE ? this.programs.settledIn(file.key) : this.programs.of(program)
   }
-  /** The program of the system image that is this file, or `NONE`. */
-  private inImage({ source }: ProgramFacts): number {
-    return source ? this.calls.image.find(source) : NONE
+  /** A pending file can run if every Worker has its bytes or the page has sent its module. */
+  private knownNumber({ source, size }: ProgramFacts): number {
+    if (!source) return NONE
+    const { image } = this.calls
+    const own = image.find(source)
+    return own === NONE ? image.vouched.compiledAt(source, size) : own
   }
 }

@@ -5,7 +5,10 @@ import { type PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { TookTooLong, within } from "../../../../../kernel/page/start-limit.ts"
 import { sleep } from "../case.ts"
+import { describeLastDisk } from "../last-disk.ts"
+import { PATIENT } from "../patience.ts"
 import { Connections } from "./connections.ts"
 import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
@@ -75,6 +78,20 @@ export async function until(
     if (await isTrue()) return true
   return false
 }
+/** What a case has in all when it says nothing. */
+export const STEP_MS = 60_000
+/**
+ * For a case with several runtimes, where a slow disk can use up that time although nothing hangs. Each step has as long as a whole case,
+ * and one that takes longer is named, with how the last runtime stood. Such a case says its own `limitMs`.
+ */
+export async function inStep<T>(what: string, work: Promise<T>): Promise<T> {
+  try {
+    return await within(work, what, { limitMs: STEP_MS })
+  } catch (error) {
+    if (!(error instanceof TookTooLong)) throw error
+    throw new Error(`${error.message}. ${describeLastDisk().join("; ")}`)
+  }
+}
 type Left = Record<string, unknown>
 /** What `work` leaves behind in the page. Nothing is right. */
 async function leftInPage(work: () => Promise<unknown>): Promise<Left> {
@@ -118,7 +135,7 @@ export async function withRuntime<T>(
 }
 export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOptions => ({
   ...more,
-  filesystem: { storage: "opfs", name, ...more.filesystem },
+  filesystem: { storage: "opfs", name, ...PATIENT, ...more.filesystem },
 })
 /** What a changed disk Worker says when it hangs. */
 export const HANGS = "hangs"

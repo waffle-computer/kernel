@@ -221,7 +221,6 @@ const cases: readonly ScriptCase[] = [
       "allocate(dir, 0, 1): EBADF",
       "allocate(ends[1], 0, 1): ESPIPE",
     ),
-    fails: { new: "posix_fallocate is ENOSYS" },
   },
   // docs/host-abi.md: 2^53 - 1 bytes.
   {
