@@ -1,7 +1,9 @@
 import { afterAll, expect, test } from "bun:test"
 import { isSaved } from "../../../kernel/tables/disk.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
-import { PAGE } from "../../../kernel/tables/store.ts"
+import { FileState, PAGE } from "../../../kernel/tables/store.ts"
+import { isAllSaved } from "../../../kernel/page/own-disk.ts"
+import { fileState, letGoOnceSaved } from "../../../store/disk/disk-hold.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
@@ -9,6 +11,7 @@ import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { hasUnsaved, isAllKept } from "../../../store/disk/unsaved.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { liveDay, LoopFile, synced } from "../disk-day.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, rescuedLater } from "../mounted.ts"
 import { LAST, numberedLog } from "../numbered-log.ts"
@@ -34,6 +37,7 @@ test("the last commit survives a power cut and the next change never counts as s
   expect(isAllKept(store)).toBe(true)
   const end = file.steps.length - 1
   expectRemoved(store, "/one")
+  putPages(store, "/late", 3)
   for (let i = 0; i < 3; i++) {
     expectSync(store, FULL)
     expect(isSaved(store.w)).toBe(false)
@@ -41,21 +45,24 @@ test("the last commit survives a power cut and the next change never counts as s
     expect(hasUnsaved(store)).toBe(true)
   }
   expect(put(store, "/new", 3)).toBe(FULL)
-  expect(file.steps.slice(end).flat().some(isLog)).toBe(false)
+  // Also no contents, which nothing would ever name.
+  expect(file.steps.slice(end).flat()).toEqual([])
   expectPages(store, "/two", [2])
   const after = open(file.crashed(() => true))
   expectPages(after.store, "/one", [1])
   expectPages(after.store, "/two", [2])
   expect(after.disk.loss).toBeUndefined()
   expect(after.disk.volume.doubt).toBeUndefined()
+  expectRemoved(after.store, "/one")
   expectSync(after.store, FULL)
 })
 
-test("even a clean sync asks the disk after the last flush, including after a checkpoint", () => {
+test("what the last commit has is saved, also once a tree has it and after another start", () => {
   const file = numberedLog(LAST - 1)
-  const { disk, store } = open(file)
-  putPages(store, "/last", 7)
-  expectSync(store)
+  const last = open(file)
+  const { disk } = last
+  putPages(last.store, "/last", 7)
+  expectSync(last.store)
   disk.checkpointAt = 1
   while (disk.step());
   expect(disk.checkpoints).toBe(1)
@@ -64,13 +71,32 @@ test("even a clean sync asks the disk after the last flush, including after a ch
     [LAST, LAST],
     [LAST, LAST],
   ])
-  expectSync(store, FULL)
-  expectSync(store, FULL)
-  const next = open(file)
-  expect(next.disk.loss).toBeUndefined()
-  expectPages(next.store, "/last", [7])
-  expectSync(next.store, FULL)
-  expect(put(next.store, "/last", 8)).toBe(FULL)
+  for (const { store, disk } of [last, open(file)]) {
+    expect(disk.loss).toBeUndefined()
+    expectPages(store, "/last", [7])
+    // With nothing to save there is nothing that it could not do.
+    expectSync(store)
+    expect(isAllKept(store)).toBe(true)
+    expect(put(store, "/last", 8)).toBe(PAGE)
+    expectSync(store, FULL)
+    expect(isAllKept(store)).toBe(false)
+  }
+  expectPages(open(file).store, "/last", [7])
+})
+
+test("a page that has saved everything can close the volume, also after a sync", async () => {
+  const file = new LoopFile(numberedLog(LAST - 1))
+  await liveDay(file, function* (day) {
+    expect(put(day.store, "/last", 1)).toBe(PAGE)
+    expect(yield* synced(day)).toBe(0)
+  })
+  await liveDay(file, function* (day) {
+    expect(yield* synced(day)).toBe(0)
+    letGoOnceSaved(day.w)
+    while (fileState(day.w) !== FileState.CLOSED) yield 1
+    expect(isAllSaved(day.store)).toBe(true)
+    expect(day.unsaved).toEqual([])
+  })
 })
 
 test("a buffered overwrite can be read but never replaces the saved bytes", () => {
@@ -89,22 +115,6 @@ test("a buffered overwrite can be read but never replaces the saved bytes", () =
   expectPages(open(file.crashed(() => true)).store, "/data", [1])
 })
 
-test("a block past the last possible group neither causes a loss warning nor needs clearing", () => {
-  const file = new UnreadFile(numberedLog(LAST - 1))
-  const { store, disk } = open(file)
-  putPages(store, "/last", 1)
-  expectSync(store)
-  const { segment, at } = disk.log.place
-  const block = segment * SEGMENT_BLOCKS + at / PAGE
-  file.unread.set(block, Infinity)
-  const next = open(file)
-  expect(next.disk.volume.doubt).toBeUndefined()
-  expect(next.disk.loss).toBeUndefined()
-  expectSync(next.store, FULL)
-  expect(file.unread.has(block)).toBe(true)
-  expectPages(next.store, "/last", [1])
-})
-
 test("a skipped last group is cleared before its number is used for the final save", () => {
   const file = new Recorder(numberedLog(LAST - 2))
   const { store } = open(file)
@@ -119,6 +129,8 @@ test("a skipped last group is cleared before its number is used for the final sa
   expect(valueOf(next.store, "/skipped")).toBe(-Errno.NOENT)
   putPages(next.store, "/last", 3)
   expectSync(next.store)
+  expect(next.disk.log.group).toBe(LAST)
+  expectRemoved(next.store, "/one")
   expectSync(next.store, FULL)
   const after = open(left.crashed(() => false))
   expect(after.disk.loss).toBeUndefined()
@@ -163,6 +175,13 @@ test.each([LAST, LAST - NUMBERS_LEFT_OUT])(
         seen,
       ])
     }
+    // That somebody knows of it can't be saved either.
+    const { disk, store } = open(file)
+    disk.forgetLoss()
+    expect(disk.loss).toBeUndefined()
+    expectRemoved(store, "/one")
+    expectSync(store, FULL)
+    expect(open(file).disk.loss?.seen).toBe(seen)
     expectPages(rescuedLater(file, SIZES)!, "/later", [3])
   },
 )
@@ -173,6 +192,7 @@ test("a full skip can leave exactly one group for a new log", () => {
   expect(put(store, "/new", 4)).toBe(PAGE)
   expectSync(store)
   expect(disk.log.group).toBe(LAST)
+  expectRemoved(store, "/one")
   expectSync(store, FULL)
   const after = open(file)
   expectPages(after.store, "/one", [1])

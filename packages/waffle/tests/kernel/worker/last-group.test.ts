@@ -53,13 +53,21 @@ async function restarted(file: MemoryFile, gap: boolean): Promise<void> {
   const { host, near } = await boot(file)
   try {
     expect(near.disk.volume.hasGap).toBe(gap)
-    const script = 'test ! -e /tmp/old && read line <note && echo "$line"'
-    expect(await sh(host, script)).toMatchObject({ out: "saved\n", err: "", status: 0 })
+    const read = 'read line <note && echo "$line"'
+    expect(await sh(host, `test ! -e /tmp/old && ${read}`)).toMatchObject(says("saved\n"))
+    expect(near.disk.commit()).toBe(0)
+    // Nobody knows yet that the next save fails.
+    expect(await sh(host, `echo changed >note && ${read}`)).toMatchObject(says("changed\n"))
     expect(near.disk.commit()).toBe(-Errno.NOSPC)
+    const late = await sh(host, "echo new >other")
+    expect(late.err).toContain("No space left on device")
+    expect(late.status).not.toBe(0)
+    expect(await sh(host, read)).toMatchObject(says("changed\n"))
   } finally {
     near.end()
   }
 }
+const says = (out: string) => ({ out, err: "", status: 0 })
 
 for (const gap of [false, true])
   testReleased(`dash starts repeatedly after the last group, gap = ${gap}`, async () => {
