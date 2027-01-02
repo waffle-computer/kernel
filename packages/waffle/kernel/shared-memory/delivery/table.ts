@@ -1,5 +1,5 @@
 import { Answer, type RustCore } from "../../core.ts"
-import { MAX_MEMORY_OBJECTS, MemoryObjectKind, MemoryPart, partAt } from "../../tables/regions.ts"
+import { MemoryObjectKind, MemoryPart, partAt, partHigh } from "../../tables/regions.ts"
 import { Errno } from "../../tables/layout.ts"
 import { LockTaken } from "../../tables/lock.ts"
 import { type BufferAction, MappingCalls, PartState } from "../calls.ts"
@@ -24,7 +24,8 @@ export function known(snapshot: Snapshot, owner: number): boolean {
 export function owes(words: Int32Array, owner: number, has: (part: number) => boolean): boolean {
   const word = MemoryPart.Known + Math.floor(owner / WORD_BITS)
   const bit = FIRST_BIT << (owner % WORD_BITS)
-  for (let part = 1; part <= MAX_MEMORY_OBJECTS; part++) {
+  const high = partHigh(words)
+  for (let part = 1; part <= high; part++) {
     const row = partAt(part)
     if (Atomics.load(words, row + MemoryPart.Kind) !== MemoryObjectKind.Part) continue
     if ((Atomics.load(words, row + word) & bit) === 0) continue
