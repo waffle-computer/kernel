@@ -132,13 +132,19 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
     rename: (from, to, options = {}) =>
       call(async () => {
         refuse(options, ["exchange"])
-        await folder.rename(pathOf(from), pathOf(to), options.noReplace === true)
+        const { ifVersion, noReplace } = options
+        await folder.rename(
+          pathOf(from),
+          pathOf(to),
+          noReplace === true,
+          ifVersion === undefined ? undefined : versionOf(ifVersion),
+        )
       }),
     unlink: (path, { ifVersion, recursive = false } = {}) =>
       call(async () => {
-        if (!recursive) return folder.unlink(pathOf(path), ifVersion && versionOf(ifVersion))
-        if (ifVersion) throw new VfsErrnoError(Errno.EINVAL, "A tree has no version")
-        return new Removal(folder, pathOf(path)).run()
+        const expected = ifVersion === undefined ? undefined : versionOf(ifVersion)
+        if (!recursive) return folder.unlink(pathOf(path), expected)
+        return new Removal(folder, pathOf(path), expected).run()
       }),
     rmdir: (path) => call(async () => folder.removeDir(pathOf(path))),
     readdir: (path, options) => {

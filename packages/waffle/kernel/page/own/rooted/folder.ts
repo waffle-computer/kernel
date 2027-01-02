@@ -207,6 +207,7 @@ export class Folder {
       to: string,
       beside: SaidBeside,
     ) => number | undefined,
+    expected?: EntryVersion,
   ): Promise<void> {
     const [old, next] = [this.walk(), this.walk()]
     const first = (): number => {
@@ -215,16 +216,19 @@ export class Folder {
       const user = source.reach(old, from, End.NAME)
       if (user < 0) return user
       if (!old.isThere) return -StoreErrno.NOENT
+      mustBe(expected, old)
       const other = this.reach(next, to, End.NAME)
       if (other < 0) return other
       look(old, next)
       return user === ROOT ? other : user
     }
     const both = (files: PageFilesInRust): number | undefined =>
-      old.again((path, asked) =>
-        next.again((otherPath, other) =>
-          change(files, path, otherPath, { acts: ActsAs.Name, ...asked, other }),
-        ),
+      old.again(
+        (path, asked) =>
+          next.again((otherPath, other) =>
+            change(files, path, otherPath, { acts: ActsAs.Name, ...asked, other }),
+          ),
+        expected !== undefined,
       )
     must(await this.steps.lookAndChange(first, both), from)
   }
@@ -297,14 +301,23 @@ export class Folder {
       walk.again((name, asked) => files.symlink(target, name, byName(asked))),
     )
   }
-  async rename(from: string, to: string, mustBeNew: boolean): Promise<void> {
+  async rename(
+    from: string,
+    to: string,
+    mustBeNew: boolean,
+    expected?: EntryVersion,
+  ): Promise<void> {
     const look = (old: Walker, next: Walker): void => {
       const wantsDirectory = old.hasSlash || next.hasSlash
       if (wantsDirectory && !isDirectory(old)) throw failure(StoreErrno.NOTDIR, from)
       if (mustBeNew && next.isThere) throw failure(StoreErrno.EXIST, to)
     }
-    await this.between(this, [from, to], look, (files, path, other, beside) =>
-      files.rename(path, other, beside),
+    await this.between(
+      this,
+      [from, to],
+      look,
+      (files, path, other, beside) => files.rename(path, other, beside),
+      expected,
     )
   }
 

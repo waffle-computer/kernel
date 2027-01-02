@@ -6,7 +6,8 @@ import type { PageFilesInRust } from "../../../core.ts"
 import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { Emptying, TO_EMPTY } from "../files/emptying.ts"
 import type { Steps } from "../files/steps.ts"
-import { byName, type Folder, isDirectory, stale } from "./folder.ts"
+import type { EntryVersion } from "../../types/rooted.ts"
+import { byName, type Folder, isDirectory, mustBe, stale } from "./folder.ts"
 import { End, Links } from "./walk.ts"
 import { WalkInRust } from "./walk-in-rust.ts"
 import type { Walker } from "./walker.ts"
@@ -20,6 +21,7 @@ export class Removal {
   constructor(
     private readonly folder: Folder,
     private readonly path: string,
+    private readonly expected?: EntryVersion,
   ) {
     this.steps = folder.steps
     this.walk = new WalkInRust(folder.files.inRust)
@@ -56,14 +58,19 @@ export class Removal {
     if (user < 0) return user
     if (walk.name === "") return -StoreErrno.INVAL
     if (!walk.isThere) return -StoreErrno.NOENT
+    // Emptying changes the directory version. After the first attempt, pin its identity.
+    if (ino === undefined) mustBe(this.expected, walk)
     if (ino !== undefined && walk.found.ino !== ino) throw stale("The directory was replaced")
     return walk.hasSlash && !isDirectory(walk) ? -StoreErrno.NOTDIR : user
   }
   private remove(files: PageFilesInRust): number | undefined {
     const { walk } = this
-    return walk.again((path, asked) => {
-      const beside = byName(asked)
-      return isDirectory(walk) ? files.rmdir(path, beside) : files.unlink(path, beside)
-    })
+    return walk.again(
+      (path, asked) => {
+        const beside = byName(asked)
+        return isDirectory(walk) ? files.rmdir(path, beside) : files.unlink(path, beside)
+      },
+      this.ino === undefined && this.expected !== undefined,
+    )
   }
 }
