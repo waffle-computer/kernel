@@ -247,11 +247,13 @@ export class LaneCore {
       // As for other programs: the calls of a handler use files of their own.
       putAside() {
         calls.kernel.releaseFiles(seat.proc.slot)
-        return () => {}
+        return guest.putAside()
       },
+      // A wait for a mapped part can end before the write does. LaneHost.done
+      // releases its staged bytes on return, and a jump out of a handler releases them here.
       forget() {},
+      leave: () => guest.forget(),
     })
-    seat.notes.push(guest)
     for (const [module, all] of Object.entries(imports as Imports))
       for (const [name, slow] of Object.entries(all)) {
         const made = this.offered.get(`${module}.${name}`)
