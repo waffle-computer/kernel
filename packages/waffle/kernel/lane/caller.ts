@@ -29,6 +29,7 @@ import {
   Reply,
   ring,
   Special,
+  TRY_AGAIN,
   Turn,
   WINDOW_BYTES,
   WINDOW_START,
@@ -221,9 +222,13 @@ export class Caller implements LaneCalls, Cut {
     this.ask(Special.Refuses)
     throw LEAVE
   }
-  /** A first launch ends with ENOMEM. After exec there is no caller left to report it. */
-  noMemory(name: string): never {
+  /**
+   * Returns when it is worth another try. Otherwise a first launch ends with ENOMEM. After `exec` there is no caller left to report
+   * it, so the program says it itself.
+   */
+  noMemory(name: string): void {
     const status = this.ask(Special.NoMemory)
+    if (status === TRY_AGAIN) return
     this.begin()
     const iov = this.room(IOVEC_BYTES)
     const out = this.room(LENGTH_BYTES)

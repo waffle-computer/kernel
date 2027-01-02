@@ -34,6 +34,8 @@ const SWAPPING = "they changed places until the end"
 const TERMINATED = 143
 const SETTLE_MS = 100
 const LOOK_MS = 5
+/** Only its errors have a `line`. The runtime asks for something else. */
+export const IN_WEBKIT = "line" in new Error()
 export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
