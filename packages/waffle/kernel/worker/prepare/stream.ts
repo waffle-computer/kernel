@@ -15,7 +15,7 @@ import {
 } from "../../late/program-response.ts"
 import { hexOf } from "../../late/source.ts"
 import { NONE } from "../../tables/layout.ts"
-import { compilePrepared, unpack } from "../compile.ts"
+import { compilePieces, compilePrepared, unpack } from "../compile.ts"
 import { RESET } from "../first-memory.ts"
 import { exposeRegisters } from "./registers.ts"
 import { exportedFunction, Module } from "./wasm-module.ts"
@@ -173,18 +173,5 @@ async function compilePacked(
   read: ReturnType<typeof verified>,
   registers: number | undefined,
 ): Promise<Compiled> {
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const bytes of pieces) controller.enqueue(bytes)
-      pieces.length = 0
-    },
-    async pull(controller) {
-      const bytes = await read()
-      if (!bytes) return controller.close()
-      controller.enqueue(bytes)
-    },
-  })
-  const headers = { "Content-Type": "application/wasm" }
-  const module = await WebAssembly.compileStreaming(new Response(body, { headers }))
-  return unpack(NONE, module, imports, registers)
+  return unpack(NONE, await compilePieces(pieces, read), imports, registers)
 }

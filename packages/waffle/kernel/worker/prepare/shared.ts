@@ -30,6 +30,7 @@ import {
   SizeCall,
   START,
 } from "../first-memory.ts"
+import type { registerExports } from "./registers.ts"
 import { rewriteCode, shares } from "./rewrite-code.ts"
 import {
   body,
@@ -72,6 +73,7 @@ export function prepareShared(
   imported: Imported,
   checked: boolean,
   strict: boolean,
+  expose?: typeof registerExports,
 ): InPieces {
   const { source } = module
   const code = module.part(Section.CODE)
@@ -97,6 +99,7 @@ export function prepareShared(
     ? longWork({ work: next, left, unary: growType, table, pause: SizeCall.PAUSE }, nextType)
     : undefined
   const globals = changeable(module).concat(extra?.globals ?? [])
+  const registers = expose?.(module, globals)
   const start = module.part(Section.START)
   const added = new Additions(type, size)
   added.add({
@@ -109,6 +112,7 @@ export function prepareShared(
       name(RESET).concat(Kind.FUNCTION, u32(reset)),
       name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
     ].concat(
+      registers ?? [],
       start && !strict
         ? [name(START).concat(Kind.FUNCTION, u32(new Cursor(source, start.from).u32()))]
         : [],
@@ -140,6 +144,7 @@ export function prepareShared(
   const { length } = firstMemory(module, pages) ?? { length: 1 }
   return {
     pieces: module.pieces,
+    registers: registers?.length,
     first: {
       pages,
       // The import takes any memory from here on, and says no more what the program has declared.
