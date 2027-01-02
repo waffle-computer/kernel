@@ -74,6 +74,7 @@ export interface RefusedStart {
   readonly why: string
 }
 export type ToLaneWorker =
+  | import("../shared-memory/delivery/mail.ts").FromPage
   | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
   | { readonly compiled: Compiled }
   | { readonly compiledFile: CompiledFile }

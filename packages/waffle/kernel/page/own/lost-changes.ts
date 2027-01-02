@@ -4,7 +4,7 @@
  *
  * The volume decides, not the note. The note only names the last change that the page had. Whoever reads it looks whether the volume had
  * that one when it was opened. So a page can note its changes while they are still being saved, and a disk Worker that finishes after its
- * page makes nobody tell a loss that there isn't.
+ * page makes nobody tell a loss that there isn't. Only for the bytes of mapped files the note decides, see `Note.isInBuffers`.
  *
  * A note stays as it was written. Its writer or its reader takes it away, and no key is used twice. So two pages can't undo what the
  * other one has written, although nothing keeps them from writing at the same time.
@@ -14,7 +14,12 @@
  */
 import { fileState, isClosed, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import { hasUnsaved, lastChange, type StoreWords } from "../../../store/disk/unsaved.ts"
+import {
+  hasUnsaved,
+  hasUnsavedInBuffers,
+  lastChange,
+  type StoreWords,
+} from "../../../store/disk/unsaved.ts"
 import { insist } from "../../../store/disk/web-locks.ts"
 import { msOf, settledNsAt } from "../../../store/time.ts"
 import { FileState, Head } from "../../tables/store.ts"
@@ -47,6 +52,11 @@ interface Note {
    * had ended in a save. This is the time that the volume has then, as `last`. See `LastChange.onceSaved`.
    */
   readonly ifSaved?: string | undefined
+  /**
+   * Bytes of a mapped file were in none of its pages. A save in between has taken the file's time to the disk without them, so no time
+   * of the volume says that it has them. Only the page itself sees it, and takes the note away then.
+   */
+  readonly isInBuffers?: true | undefined
   /** All that was changed until then is on the disk, in ms since 1970. What came later may be. */
   readonly since: number
   /** When the page was left or hidden, by the computer's clock. */
@@ -139,15 +149,21 @@ export class LostChanges {
     if (this.startedAt === undefined || this.hasNobodyToTell(w)) return undefined
     // Most pages have saved everything. Only for the others it is worth to look where each file is.
     if (!hasUnsaved(files)) return undefined
+    const { startedAt } = this
+    // First, as in `hasUnsaved`.
+    const isInBuffers = hasUnsavedInBuffers(files, EMPTIED)
     const { time, saved, onceSaved, mayBeThere } = lastChange(files, EMPTIED)
-    if (time <= saved || time <= this.startedAt) return undefined
+    if (!isInBuffers && (time <= saved || time <= startedAt)) return undefined
+    // Nobody knows how long a buffer has had them.
+    const isEarlier = isInBuffers && startedAt < saved
     return {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
       isGivenUp: isWithoutFile && !mayBeThere,
       ifSaved: isWithoutFile && mayGetIt ? String(onceSaved) : undefined,
-      since: msOf(saved),
+      isInBuffers: isInBuffers || undefined,
+      since: msOf(isEarlier ? startedAt : saved),
       left: Date.now(),
     }
   }
@@ -238,6 +254,7 @@ export class LostChanges {
     const isReplaced = !note.isOnDisk && (found.isNew || note.isGivenUp)
     if (!isSame && !isReplaced) return undefined
     const latest = isSame ? found.latest : 0n
+    if (note.isInBuffers) return Math.min(msOf(latest), note.since)
     if (latest < BigInt(note.last)) return msOf(latest)
     // Two pages that have changed the volume apart from each other can have the same times, once the clock was set back. So for a
     // page without its file no time says that the volume has the change. For one with its file it does, flushed or not.

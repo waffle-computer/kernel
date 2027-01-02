@@ -71,7 +71,8 @@ const modulePatterns = [
 ]
 const assetPatterns = [
   // A bare "name.wasm" is relative to the importing file, like "./name.wasm".
-  /\bnew\s+URL\(\s*["']((?![a-z][a-z0-9+.-]*:|\/)[^"']+)["']\s*,\s*import\.meta\.url/g,
+  // A bundler query such as ?no-inline is not part of the filename.
+  /\bnew\s+URL\(\s*["']((?![a-z][a-z0-9+.-]*:|\/)[^"'?]+)(?:\?[^"']*)?["']\s*,\s*import\.meta\.url/g,
   /\bimport\.meta\.(?:dir|dirname)\s*\+\s*["']\/([^"']+)["']/g,
   /\$\{import\.meta\.(?:dir|dirname)\}\/([^`"'$]+)/g,
 ]

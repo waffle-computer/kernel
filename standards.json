@@ -311,6 +311,7 @@
           "tests/kernel/hosts/{bundled,core-page,new-page,without-bun}.ts",
           "tests/kernel/adapters/{heap,nothing,scripts}.ts",
           "tests/kernel/page/api/windows/display-worker.ts",
+          "tests/kernel/shared-memory/delivery/browser/{measure,page,worker}.ts",
           "tests/page/page-life/stuck-worker.ts",
           // An app that a suite installs and builds outside of the repository.
           "tests/kernel/vite-app/{adapter,main,vite.config}.ts",
@@ -321,10 +322,11 @@
           "tests/kernel/compare/write-answers.ts",
           "tests/kernel/core/write-order-answers.ts",
           "tests/kernel/core/write-proc-answers.ts",
-          "tests/kernel/core/{borders,borders-node,broken-disk,broken-files,broken-rows,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,fork-signals,found-late,fresh-modules,full-disk,half-ended,hard-tests,idle-disk,ioctls,kept-file,lane-calls,lane-room,lane-sockets,lane-whole-writes,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes}.ts",
-          "tests/kernel/core/{making,many-ask,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,polls}.ts",
-          "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-links,proc-linux,proc-names,process-files,readers,refused,repaired,repaired-twice,rights,rooted,second-module,second-names}.ts",
-          "tests/kernel/core/{shares,spare-blocks,stream-waits,swapped,talks,terminal-input,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",
+          "tests/kernel/core/{borders,borders-node,bridge-passing,broken-disk,broken-files,broken-rows,circle-closes,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,file-watch-faults,file-watches,fork-signals,found-late,fresh-modules,full-disk,half-ended,hard-tests,idle-disk,ioctls,kept-file,lane-calls,lane-passing,lane-room,lane-sockets,lane-whole-writes,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes,lost-rings}.ts",
+          "tests/kernel/core/mapping-{access,admission,admission-faults,brought,checks/stops,futex,group-burial,group-refusals,group-runners,group-turns,group-wait,materialization,replacement,resize,turns}.ts",
+          "tests/kernel/core/{making,many-ask,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,passing,passing-circles,passing-edges,polls}.ts",
+          "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-links,proc-linux,proc-names,process-files,readers,refused,repaired,repaired-twice,reserved-faults,reserved-pages,rights,rooted,second-module,second-names}.ts",
+          "tests/kernel/core/{shares,socket-peers,spare-blocks,stream-waits,swapped,talks,terminal-input,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

@@ -9,13 +9,16 @@ import { Clock, ENOSYS, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import type { Offers } from "../../../kernel/core/host-calls.ts"
-import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
+import type { FileParts } from "../../../kernel/shared-memory/entry/contract.ts"
+import { FileImports } from "../../../kernel/shared-memory/files/imports.ts"
+import { publishFor } from "../../../kernel/shared-memory/files/publish.ts"
+import { workerFiles } from "../../../kernel/shared-memory/files/worker.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
@@ -24,6 +27,7 @@ import { AT_CWD, makeWorld, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { childOf } from "./relatives.ts"
+import { nameForWasm } from "./replies.ts"
 
 /** What an import returns when its answer comes later. */
 const NOTED = -0x7777
@@ -38,9 +42,12 @@ export const PAGE = 4096
 /** The calls of the kernel that tell when the module makes them. */
 const WATCHED = [
   "epoll_wait",
+  "peek",
   "poll",
+  "push",
   "read",
   "read_at",
+  "reap",
   "receive",
   "send",
   "take_pages",
@@ -70,14 +77,20 @@ export class Lanes {
   readonly missed: string[] = []
   /** Runs when the module makes one of the calls in `WATCHED`, before the kernel has it. */
   onCall: (name: string) => void = () => {}
+  /** Runs when a call looks whether the disk has answered, before it does. */
+  onLook: () => void = () => {}
+  /** The errno of one of those calls in place of what the kernel says, or nothing. The kernel doesn't hear of it then. */
+  failsWith: (name: string) => number | undefined = () => undefined
   private readonly waiting = new Map<Task, () => void>()
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
   private other: Rival | undefined
-  /** With so many pages in the cache, or the few of the other tests. */
-  constructor(durable = false, pages?: number) {
-    this.h = new Hand(durable)
-    if (pages !== undefined) this.h.with(makeWorld(durable, pages))
+  /** Use a prepared world and its file parts, or choose the number of pages in a fresh cache. */
+  constructor(durable = false, handOrPages: Hand | number = new Hand(durable), files?: FileParts) {
+    this.h =
+      typeof handOrPages === "number"
+        ? new Hand(durable).with(makeWorld(durable, handOrPages))
+        : handOrPages
     const { kernel, calls } = this.h.world
     const core = kernel.core as unknown as RustCore
     const waits = promisedWaits(calls as Calls<Task>, (p) => this.wait(p))
@@ -91,20 +104,28 @@ export class Lanes {
       WINDOW_BYTES,
     ).fill(SECRET)
     const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore
-    this.rust = new LaneCore(watched, module, calls, waits, { note, take: () => this.take() })
+    const later = { note, take: () => this.take() }
+    const parts = files ?? new FileImports(workerFiles(core, publishFor(core)))
+    this.rust = new LaneCore(watched, module, calls, waits, later, parts)
   }
   private watch(kernel: Offers): Offers {
     const watched = WATCHED.map((name) => {
-      // The module for lanes calls this one, when there are two.
-      const offered = WIDE + name in kernel ? WIDE + name : name
+      const offered = nameForWasm(kernel, name)
       const make = kernel[offered] as unknown as (...args: Args) => bigint | number
       const tells = (...args: Args): bigint | number => {
         this.onCall(name)
-        return make(...args)
+        const errno = this.failsWith(name)
+        return errno === undefined ? make(...args) : BigInt(-errno) << 32n
       }
       return [offered, tells] as const
     })
-    return { ...kernel, ...Object.fromEntries(watched) } as Offers
+    const offered = nameForWasm(kernel, "is_brought")
+    const look = kernel[offered] as unknown as (...args: Args) => bigint
+    const looks = (...args: Args): bigint => {
+      this.onLook()
+      return look(...args)
+    }
+    return { ...kernel, ...Object.fromEntries(watched), [offered]: looks } as Offers
   }
   /** Only for a case that asks: from then on whoever waits for the lock needs it to be there. */
   get rival(): Rival {

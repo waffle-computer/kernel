@@ -7,6 +7,7 @@
 import { isAway } from "../../../store/disk/disk-hold.ts"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import { changeOrLook } from "../../events/page-waits.ts"
+import type { Awaited } from "../../tables/page-wait.ts"
 
 /** Whether one wait has lasted too long. `needsDisk` says what for: for the disk, or for whoever has the lock. */
 export type IsTooLate = (needsDisk: boolean) => boolean
@@ -14,16 +15,9 @@ export type IsTooLate = (needsDisk: boolean) => boolean
 /** Whether anybody sees the page says nothing about how often to look once the end has begun. */
 const SEEN = Object.assign(new EventTarget(), { hidden: false })
 
-/** A word that somebody else changes from `seen`, and notifies then. */
-interface Word {
-  readonly w: Int32Array
-  readonly at: number
-  readonly seen: number
-}
-
 export class LastCalls {
   private endedAt = Infinity
-  private readonly awaited = new Set<Word>()
+  private readonly awaited = new Set<Awaited>()
   /** One has waited for all of `limitMs`. What it waited for won't come for the others either. */
   private isHopeless = false
 
@@ -62,7 +56,7 @@ export class LastCalls {
    * Until the word has changed, the end begins, or it is time for a look. A hidden page looks seldom, so the end wakes whoever waits
    * here. From then on each wait has a limit, and nobody tells when that is over, so all pages look equally often.
    */
-  async change(word: Word, lookMs: number): Promise<void> {
+  async change(word: Awaited, lookMs: number): Promise<void> {
     const { awaited, endedAt } = this
     const page = endedAt === Infinity ? globalThis.document : SEEN
     awaited.add(word)

@@ -385,8 +385,11 @@ async fn serve<S: Io>(
         }
         Outcome::Ended(end) => {
             finish(&mut ws.0, end).await;
+            // A browser's close event waits for the socket, so nothing of the upload may hold it.
+            let Carried { ws, record } = carried;
+            drop(ws);
             let reset_code = <Ws<WebSocketStream<S>> as Carrier>::reset_code(end);
-            logger.emit(Event::Close(record.event(Some(end.reason()), reset_code)));
+            record.close(end, reset_code, relay, logger);
         }
     }
 }

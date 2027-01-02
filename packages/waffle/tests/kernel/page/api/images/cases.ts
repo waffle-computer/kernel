@@ -4,6 +4,7 @@ import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.t
 import { Errno } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { errnoOf, inOwn } from "../files/cases.ts"
+import { PATIENT } from "../patience.ts"
 import {
   census,
   type Contents,
@@ -18,7 +19,7 @@ import {
 const LOOK_MS = 5
 const SHELL = "/opt/bin/sh"
 const encoder = new TextEncoder()
-const inVolume = (name: string) => ({ filesystem: { storage: "opfs", name } }) as const
+const inVolume = (name: string) => ({ filesystem: { storage: "opfs", name, ...PATIENT } }) as const
 
 /** The folder of a system that has a shell and a file of its own. */
 async function contents({ runtime }: Place, text: string): Promise<Contents> {

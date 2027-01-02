@@ -184,7 +184,7 @@ export type LocalSocketEvent =
        * reports it. Absent for a fork child before exec.
        */
       readonly generation?: number
-      /** Whether that image held an unrevoked graphics session grant at connect time. */
+      /** Whether the connecting image still has its graphics session grant when the page accepts. */
       readonly graphicsEligible?: boolean
     }
   | {

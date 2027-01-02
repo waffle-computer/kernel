@@ -30,6 +30,8 @@ const CLOSURE_ENTRIES = [
   join("kernel", "worker", "worker.ts"),
   join("kernel", "worker", "admission", "worker.ts"),
   join("kernel", "page", "disk-worker.ts"),
+  // The exchange loader is also used directly from the prepared package.
+  join("kernel", "shared-memory", "exchange", "loader.ts"),
   // The program tools load it by path.
   join("kernel", "worker", "pack.ts"),
 ] as const

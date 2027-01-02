@@ -6,6 +6,7 @@ import { expectClean, row, within } from "../support/rows.ts"
 import { PayloadCheck, newSeed, payload, payloadDigest } from "../support/payload.ts"
 import { meteredTarget } from "../support/metered.ts"
 import {
+  answer,
   digestAfterFin,
   echo,
   finFirst,
@@ -319,6 +320,46 @@ row(
 )
 
 row(
+  "g1.ws.answer-before-reset",
+  "an upload the target refuses: the answer it sent before its reset arrives under the client's credit, then 4001",
+  async (context) => {
+    const window = 16384
+    const size = 40_000
+    const seed = newSeed()
+    const destination = await target(answer(seed, size))
+    const server = await launch({ destinations: [destination.destination(HOST)] })
+    const stream = await opened(
+      await open(server, { host: HOST, port: 9000 }, { window, credit: "manual" }),
+    )
+    context.carrier(stream.carrier)
+    const check = new PayloadCheck(seed)
+    stream.setReader((bytes) => check.push(bytes))
+    await stream.write(Uint8Array.of(1))
+    // Without credit the relay stops after one window; the rest waits in its socket.
+    await server.until(({ flows }) => flows[0]?.targetReadBytes === window)
+    destination.accepted[0]!.socket.resetAndDestroy()
+    await destination.settled(1)
+    await stream.write(Uint8Array.of(2))
+    await stream.barrier()
+    stream.resume()
+    const closed = await stream.close()
+    expect({
+      received: check.received,
+      mismatch: check.firstMismatch,
+      peerFin: stream.peerFin,
+      code: closed.code,
+    }).toEqual({
+      received: size,
+      mismatch: -1,
+      peerFin: false,
+      code: closeCodes.targetReset.websocket,
+    })
+    await expectClean(server, [destination])
+    await server.stop()
+  },
+)
+
+row(
   "g1.ws.idle-expiry",
   "configured idle expiry: 4002 after the idle limit, admission released",
   async (context) => {
@@ -365,7 +406,7 @@ row(
 
 row(
   "g1.ws.carrier-loss",
-  "abrupt client loss (TCP closed, no close frame): target torn down, admission released, logged as carrier-loss",
+  "abrupt client loss (TCP closed, no close frame): target reset, admission released, logged as carrier-loss",
   async (context) => {
     const destination = await target(silent)
     const server = await launch({ destinations: [destination.destination(HOST)] })
@@ -376,6 +417,8 @@ row(
     // Destroys the TCP socket without a WebSocket close frame.
     stream.terminate()
     await expectClean(server, [destination])
+    const { eof, reset } = destination.accepted[0]!
+    expect({ eof, reset }).toEqual({ eof: false, reset: true })
     await server.untilLog((logs) => logs.some((entry) => entry.event === "close"))
     expect(server.logs.filter((entry) => entry.event === "close")).toEqual([
       expect.objectContaining({ reason: "carrier-loss", carrier: "websocket" }),

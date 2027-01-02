@@ -48,14 +48,14 @@ class BetweenTwoGoes extends LockOrders<TerminalPlan> {
     this.look([])
     const ends = this.takes(SHELL, this.noted(SHELL, N.DONE)!.step)!
     this.holdAfter(ends, ENDS_FOR_MS)
-    const first = this.takesNote(this.givesBack(SHELL, ends.step)!.step)
+    const first = this.takesNote("the first keys", this.givesBack(SHELL, ends.step)!.step)
     this.holdAfter(first, FIRST_KEYS_MS)
     const between = this.givesBack(SHELL, first.step)!
     this.holdAfter(between, BETWEEN_MS)
     const looks = this.takes(PAGE, between.step)!
     const looked = this.givesBack(PAGE, looks.step)!
     this.holdAfter(looked, PAGE_MS)
-    const second = this.takesNote(between.step)
+    const second = this.takesNote("the rest of the keys", between.step)
     this.holdAfter(second, LAST_KEYS_MS)
     const steps = [first, between, looks, looked, second, this.noted(PAGE, N.SIZE)!]
     if (steps.some(({ step }, i) => i > 0 && step <= steps[i - 1]!.step))
@@ -63,9 +63,12 @@ class BetweenTwoGoes extends LockOrders<TerminalPlan> {
     return this.caseWith([], { pauses: this.pauses })
   }
   /** The shell takes the lock and then the note. */
-  private takesNote(after: number): Access {
-    const { step } = this.takes(SHELL, after)!
-    return this.accessesOf(SHELL, step).find(({ address }) => address === Number(G.Notes))!
+  private takesNote(wanted: string, after: number): Access {
+    const taken = this.takes(SHELL, after)
+    const accesses = taken ? this.accessesOf(SHELL, taken.step) : []
+    const note = accesses.find(({ address }) => address === Number(G.Notes))
+    if (!note) throw new Error(`the shell never comes back for ${wanted} after step ${after}`)
+    return note
   }
   /** Afterwards `notes` are those of a run in which this actor stands still behind that access. */
   private holdAfter({ actor, own }: Access, ms: number): void {

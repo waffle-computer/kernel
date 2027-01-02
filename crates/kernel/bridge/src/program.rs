@@ -145,6 +145,11 @@ impl Span {
     fn is_empty(self) -> bool {
         self.bytes == 0
     }
+    /// The address of the first one, as the program has it.
+    #[inline(always)]
+    pub fn at(self) -> u32 {
+        self.at
+    }
     /// How many they are.
     #[inline(always)]
     pub fn bytes(self) -> u32 {
@@ -342,6 +347,11 @@ impl Span {
 #[inline(always)]
 pub fn take_long(offset: u32) -> u64 {
     kernel::take_long(caller(), offset)
+}
+/// Puts it back there.
+#[inline(always)]
+pub fn put_long(offset: u32, value: u64) {
+    kernel::put_long(caller(), offset, value);
 }
 /// Where the bytes of a long read are in the memory of the kernel, as `pipes::show` has left it on the stage.
 #[derive(Clone, Copy)]
@@ -584,6 +594,15 @@ impl Pieces {
             list: Span::NONE,
             current: bytes,
         }
+    }
+    /// All that this knows, for a function that has no stack: the list, and what is left of the piece where it is.
+    #[inline(always)]
+    pub fn spans(self) -> (Span, Span) {
+        (self.list, self.current)
+    }
+    #[inline(always)]
+    pub fn at(list: Span, current: Span) -> Pieces {
+        Pieces { list, current }
     }
     /// The checked suffix of this piece. A wake must not read the list again to find it.
     #[cfg(not(feature = "lane"))]

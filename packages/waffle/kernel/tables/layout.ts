@@ -266,6 +266,8 @@ export enum P {
   Closing = 77,
   /** The wake word with which it went to sleep, see `asleepAt`, or 0 while it runs or waits for its turn. Only `/proc` asks. */
   Asleep = 78,
+  /** The memory file of a shared futex, plus one. Zero for a private wait. */
+  FutexIn = 79,
   /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
   Taken = 80,
   /** Which of its limits the process has set, a bit each. The others are as every process begins with them. */
@@ -280,10 +282,15 @@ export enum P {
   Stops = 89,
   /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
   KeptMemory = 90,
-  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. */
+  /**
+   * The inode whose length a call of this thread changes in several steps, or 0. It counts as open meanwhile. Above 0 a `truncate` by
+   * name cuts it. Below 0 a resize has charged pages behind its end.
+   */
   Cuts = 91,
   /** The wait list of this thread's blocking file call, or zero between calls. */
   WaitList = 92,
+  /** Whether the thread is counted in its memory for the turn that it has entered: 0 when it is out, 1 at an even turn, 2 at an odd one. */
+  InTurn = 93,
   /**
    * For a thread: signals to its whole group, or to all processes, that a child gets as well. While `Critical` is above 0 these are all
    * that have come since it began. Otherwise only a stop counts that still holds, and when `Critical` begins what still waits in `Shared`.
@@ -497,7 +504,16 @@ export enum M {
    * tables. In one word, because those who add these up take no lock, and what is kept becomes a part of the memory meanwhile.
    */
   Counts = 8,
-  WORDS = 9,
+  /** The current turn, the two words of its thread counts, and whether a writer was lost. */
+  Turn = 9,
+  In = 10,
+  InNext = 11,
+  Torn = 12,
+  /** Where the program keeps its store notes. */
+  Notes = 13,
+  /** Its first mapping, plus one. */
+  Maps = 14,
+  WORDS = 16,
 }
 export enum MemoryState {
   None = 0,
@@ -547,7 +563,7 @@ export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) /
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel, and room for those of features to come, see `kernel/core/regions.ts`. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
-export const MODULE_WORDS = 55 << 12
+export const MODULE_WORDS = 58 << 12
 /** On a cache line of its own, as each row is. */
 export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */

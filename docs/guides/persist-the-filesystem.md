@@ -29,7 +29,8 @@ an in-memory root. If OPFS or Web Locks are unavailable or denied, startup fails
 
 `writeFile` resolves once the kernel has applied the write. Call
 `await runtime.filesystem.sync()` to sync everything written so far, or use `writeFileDurable()`
-for one file. `writeFileDurable()` throws `DurableWriteError` when the write or the sync fails.
+for one file. `sync()` doesn't wait for other calls that are still under way, so await those first.
+`writeFileDurable()` throws `DurableWriteError` when the write or the sync fails.
 
 ## One owner per workspace
 

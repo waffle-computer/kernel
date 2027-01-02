@@ -127,6 +127,12 @@ static void folder(void) {
   printf("room for a name: %zu\n", sizeof ((struct dirent *)0)->d_name);
 }
 
+static void pushed(void) {
+  must(ungetc('X', stdin), "ungetc");
+  printf("fflush: %s\n", answer(fflush(stdin)));
+  printf("first byte: %c\n", getc(stdin));
+}
+
 static void signals(void) {
   printf("raise(0): %s\n", answer(raise(0)));
   printf("raise(-1): %s\n", answer(raise(-1)));
@@ -142,6 +148,7 @@ int main(int count, char **args) {
   const char *topic = count > 1 ? args[1] : "";
   if (!strcmp(topic, "locks")) locks();
   else if (!strcmp(topic, "options")) options(count - 1, args + 1);
+  else if (!strcmp(topic, "pushed")) pushed();
   else if (!strcmp(topic, "streams")) streams();
   else if (!strcmp(topic, "times")) times();
   else if (!strcmp(topic, "names")) names();

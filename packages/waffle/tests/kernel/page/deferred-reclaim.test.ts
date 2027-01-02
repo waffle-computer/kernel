@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test"
 import { AS_ITSELF } from "../../../kernel/core/page.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { Undertaker } from "../../../kernel/page/burial.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
@@ -296,7 +297,7 @@ async function systemOn({ page, owner }: Scene) {
     ended,
     options: { volume: "one", saveLimitMs: LIMIT_MS },
     own: await mountedDisk(),
-    undertaker: {},
+    undertaker: new Undertaker(owner),
     remotes: new Map(),
     pending: { stop() {} },
     pageLock: { release() {} },

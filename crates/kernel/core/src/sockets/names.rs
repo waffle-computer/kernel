@@ -190,7 +190,10 @@ impl Purpose {
     fn is_about(self, row: &Socket, heard: Marks, kind: SocketType) -> bool {
         let state = row.state().get();
         let marks = row.marks().get();
-        if state == Some(SocketState::Free) || !row.kind().is(kind) || !marks.has(heard) {
+        if matches!(state, Some(SocketState::Free | SocketState::Gone))
+            || !row.kind().is(kind)
+            || !marks.has(heard)
+        {
             return false;
         }
         let listens = state == Some(SocketState::Listening);
@@ -462,7 +465,7 @@ pub fn put_name(worker: Owner, socket: SocketId, of_peer: bool) -> Option<NonZer
     }
     let stage = worker.area().stage();
     if row.domain().is(Domain::Unix) {
-        // One that is closed has taken its name with it.
+        // A closed peer keeps its name until this socket lets go of it.
         let named = if of_peer {
             row.peer().get()
         } else {

@@ -4,19 +4,21 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
-import { failedStartLimitMs, failStarts, reasons, startStep } from "./failing-starts.ts"
+import { failedStartLimitMs, failStarts, reasons } from "./failing-starts.ts"
 import { codeOf, sh } from "./in-page.ts"
 import {
   encoder,
   Eyes,
   fullDisk,
   hangingDisk,
+  inStep,
   inVolume,
   isVolumeFree,
   leftBy,
   MARK,
   printed,
   SETTLE_MS,
+  STEP_MS,
   TICKS,
   until,
   whenDiskHangs,
@@ -77,13 +79,16 @@ const savedWhenIt = (what: string, sights: readonly Sight[]): PageCase => {
   return {
     name: `what a page wrote is saved when it ${what} before its end`,
     right: [[], moments.map((_, at) => at).join(" ")],
+    // A start and an end for each moment, and the page that reads.
+    limitMs: (2 * moments.length + 1) * STEP_MS,
     async got(place) {
       await place.runtime.dispose()
       const failures: unknown[] = []
       for (const [at, { pauseMs, isLeft }] of moments.entries()) {
         const eyes = new Eyes()
         const runtime = createRuntime(inVolume(volume), undefined, eyes)
-        const output = await sh(runtime, `echo ${at} >>/work/log || echo failed`)
+        const writing = sh(runtime, `echo ${at} >>/work/log || echo failed`)
+        const output = await inStep(`start ${at}`, writing)
         if (output) failures.push(`${at}: ${output}`)
         for (const sight of sights) {
           eyes.see(sight)
@@ -91,10 +96,11 @@ const savedWhenIt = (what: string, sights: readonly Sight[]): PageCase => {
         }
         const ending = runtime.dispose().catch(String)
         if (isLeft) eyes.see(Sight.Left)
-        const failure = await ending
+        const failure = await inStep(`end ${at}`, ending)
         if (failure !== undefined) failures.push(`${at}: ${failure}`)
       }
-      return [failures, (await printed(volume, "echo $(cat /work/log)")).trim()]
+      const log = await inStep("the page that reads", printed(volume, "echo $(cat /work/log)"))
+      return [failures, log.trim()]
     },
   }
 }
@@ -124,7 +130,7 @@ export const endCases: readonly PageCase[] = [
     async got(place) {
       await place.runtime.dispose()
       const volume = "end-failed-start"
-      await startStep("preparing the volume", withOldFile(volume))
+      await inStep("preparing the volume", withOldFile(volume))
       const options = inVolume(volume, {
         workspaceOwnership: { onBusy: "error", reloadGraceMs: 0 },
       })

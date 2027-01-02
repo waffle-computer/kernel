@@ -40,11 +40,11 @@ export class Findings {
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }
-  /** Nobody has the lock, the tables agree with each other, and no file waits to be freed: whoever has left one does that. */
-  isWhole(h: Hand): void {
+  /** Nobody has the lock, the tables agree with each other, and no file waits to be freed: whoever has left one does that. `own` as in `broken`. */
+  isWhole(h: Hand, own: readonly number[] = []): void {
     this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
-    const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
+    const wrong = broken(h.world, own).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
   }
 }
@@ -163,7 +163,10 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
-/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. It fails when none is left. */
+/**
+ * Runs the cases whose name has one of the words on the command line, a share of them as `casesFor` says, or all, and ends the process.
+ * It fails when none is left.
+ */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
   const { runs, leftOut } = casesFor(cases, process.argv.slice(2), isLeftOut)
   await checkStores(process.env.LAB_CORE)

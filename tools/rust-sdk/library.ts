@@ -1,9 +1,9 @@
 import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, realpathSync } from "node:fs"
-import { access, copyFile, cp, mkdir, readFile, readdir, symlink } from "node:fs/promises"
-import { join } from "node:path"
+import { constants, existsSync, realpathSync } from "node:fs"
+import { access, copyFile, cp, mkdir, readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS } from "../wasi-libc-install.ts"
 import { PROBE } from "./caps.ts"
@@ -12,6 +12,7 @@ import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.
 import { vendorCrates } from "./vendor.ts"
 
 const clippyTools = ["cargo-clippy", "clippy-driver"] as const
+const compilerComponents = ["rustc", "rust-std"] as const
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
@@ -25,11 +26,16 @@ const inputs = [
   "library.patch",
   "std.patch",
 ].map(here)
-function toolchain() {
+
+export function installedToolchain() {
   const options = { env: cleanEnvironment(), encoding: "utf8", ...PROBE } as const
-  const source = realpathSync(
-    execFileSync("rustup", ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"], options).trim(),
-  )
+  const args = ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"]
+  return realpathSync(execFileSync("rustup", args, options).trim())
+}
+
+/** Describes the toolchain in `source` and names the SDK's folder for it. */
+export function readToolchain(source: string) {
+  const options = { env: cleanEnvironment(), encoding: "utf8", ...PROBE } as const
   const cargo = join(source, "bin/cargo")
   const version = execFileSync(join(source, "bin/rustc"), ["-Vv"], options)
   const host = version.match(/^host: (.+)$/m)?.[1]
@@ -46,35 +52,40 @@ function toolchain() {
     text: targetJson(target),
   }))
   const hasClippy = clippyTools.every((tool) => existsSync(join(source, "bin", tool)))
-  const identity = { source, host, cargo, version, cargoVersion, specs, hasClippy }
   const library = join(source, sources, "library")
+  // Cargo puts the folder's name into the symbols of a program. So it says nothing about this
+  // computer: not where the toolchain is, and not the operating system that Cargo reports.
   const key = fingerprint(
-    identity,
+    { host, version, cargoVersion: cargoVersion.replace(/^os: .*$/m, ""), specs, hasClippy },
     inputs.concat(join(library, "Cargo.toml"), join(library, "Cargo.lock")),
   )
-  return { ...identity, directory: join(cache, key) }
+  return { source, host, cargo, specs, hasClippy, directory: join(cache, key) }
 }
 
-type Toolchain = ReturnType<typeof toolchain>
+export type Toolchain = ReturnType<typeof readToolchain>
 
-async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain) {
-  const bin = join(sdk, "bin")
-  const lib = join(sdk, "lib")
-  const rustlib = join(lib, "rustlib")
-  await mkdir(bin, { recursive: true })
-  await mkdir(rustlib, { recursive: true })
+/**
+ * The libraries and host tools of the compiler, as rustup lists them. What else somebody added to
+ * the toolchain isn't in the folder's name, so it isn't in the folder.
+ */
+async function compilerFiles({ source, host }: Toolchain) {
+  const list = (component: string) =>
+    readFile(join(source, "lib/rustlib", `manifest-${component}-${host}`), "utf8")
+  const entries = (await Promise.all(compilerComponents.map(list))).join("\n").split("\n")
+  return entries
+    .filter((entry) => entry.startsWith("file:lib/"))
+    .map((entry) => entry.slice("file:".length))
+}
+
+/** Copies the whole compiler, so the folder outlives the toolchain that it comes from. */
+export async function stageCompiler(sdk: string, tools: Toolchain) {
   // cargo-clippy finds its driver beside its own executable.
-  const binaries = hasClippy ? ["rustc"].concat(clippyTools) : ["rustc"]
-  for (const name of binaries) await copyFile(join(source, "bin", name), join(bin, name))
-  // The physical driver location determines rustc's sysroot.
-  for (const name of await readdir(join(source, "lib"))) {
-    if (name === "rustlib") continue
-    const path = join(source, "lib", name)
-    const destination = join(lib, name)
-    if (name.startsWith("librustc_driver")) await copyFile(path, destination)
-    else await symlink(path, destination)
+  const binaries = ["rustc"].concat(tools.hasClippy ? clippyTools : [])
+  const files = binaries.map((name) => join("bin", name)).concat(await compilerFiles(tools))
+  for (const file of files) {
+    await mkdir(dirname(join(sdk, file)), { recursive: true })
+    await copyFile(join(tools.source, file), join(sdk, file), constants.COPYFILE_FICLONE)
   }
-  await symlink(join(source, "lib/rustlib", host), join(rustlib, host))
 }
 
 async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?: AbortSignal) {
@@ -128,7 +139,7 @@ async function check(directory: string, tools: Toolchain) {
 
 export async function stageLibrary(offline: boolean, signal?: AbortSignal) {
   try {
-    const tools = toolchain()
+    const tools = readToolchain(installedToolchain())
     await publish({
       destination: tools.directory,
       signal,
@@ -160,6 +171,10 @@ export function clippy(sdk: Library, env: NodeJS.ProcessEnv) {
 }
 
 export async function privateLibrary(sdk: Library, directory: string) {
-  await cp(sdk.directory, directory, { recursive: true, verbatimSymlinks: true })
+  await cp(sdk.directory, directory, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+  })
   return { ...sdk, ...paths(directory) }
 }

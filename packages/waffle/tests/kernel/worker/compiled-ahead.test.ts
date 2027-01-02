@@ -207,7 +207,11 @@ testReleased(
     expect(host.kernel.memoryHeld()).toBe(held)
   },
 )
-const PASSING = [new RangeError("out of memory"), new TypeError("the tool was not loaded")]
+const PASSING = [
+  new RangeError("out of memory"),
+  new TypeError("the tool was not loaded"),
+  new WebAssembly.CompileError("Compilation interrupted"),
+]
 for (const failure of PASSING)
   testReleased(`after a ${failure.name} the first start compiles it again`, async () => {
     const { host, compiled, told, run } = await worker([failure])

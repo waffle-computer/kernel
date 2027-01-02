@@ -29,9 +29,11 @@ import {
   kill,
   made,
   moved,
+  net,
   pipe,
   read,
   setsid,
+  socketPair,
   wait,
   wordAt,
 } from "./programs.ts"
@@ -55,6 +57,10 @@ const PROC = "runtime_proc"
 const [ANSWER, ENDED_PID, ENDED_STATUS] = [256, 256, 264] as const
 /** The descriptors. Only the child can write to the pipe once a case has begun. */
 const [READER, WRITER, MASTER, SLAVE] = [0, 1, 2, 3] as const
+/** They take the numbers of the writer and the slave, which are closed by then. */
+const [SENDER, RECEIVER] = [WRITER, SLAVE] as const
+/** What a message takes: the numbers of its files, and its bytes. */
+const [FILES, BYTES] = [1024, 1040] as const
 
 function must(what: string, isRight: boolean): void {
   if (!isRight) throw new Error(what)
@@ -191,6 +197,17 @@ function beginAtTerminal(): Scene {
   for (const fd of [WRITER, SLAVE]) must(`the caller closes ${fd}`, close(h, fd) === 0)
   return { h, child }
 }
+/** The same, but only a message has that master, in the queue of the socket `RECEIVER`. */
+function beginAtSentTerminal(): Scene {
+  const scene = beginAtTerminal()
+  const { h } = scene
+  must("two sockets", socketPair(h) === 0)
+  wordAt(h, FILES, MASTER)
+  const sent = net(h, "sendmsg", SENDER, BYTES, 1, 0, 0, 0, FILES, 1, ANSWER)
+  must("the master is in a message", sent === 0)
+  for (const fd of [MASTER, SENDER]) must(`the caller closes ${fd}`, close(h, fd) === 0)
+  return scene
+}
 const firstLeaves = ({ h, child }: Scene): void =>
   endProcess(h.world.kernel, child.slot, THREAD_OVER)
 /** The first thread has left, and nobody has begun the other one. A signal ends the process in the call of whoever sends it. */
@@ -237,6 +254,12 @@ const ENDS: Readonly<Record<string, End>> = {
   "the last close of its terminal": {
     begin: beginAtTerminal,
     call: (h) => close(h, MASTER),
+    signal: Signal.HUP,
+  },
+  // The change is over by then, and the files that it leaves close before others get the lock.
+  "the last close of a socket with its terminal in a message": {
+    begin: beginAtSentTerminal,
+    call: (h) => close(h, RECEIVER),
     signal: Signal.HUP,
   },
 }

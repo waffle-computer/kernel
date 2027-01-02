@@ -3,6 +3,7 @@
 
 use super::bulk::{self, Places};
 use super::code::{self, Context, Helpers, Prologue, op};
+use super::notes::{self, Notes};
 use super::{
     FATAL_IMPORT, HOST_MODULE, InterruptError, InterruptOptions, InterruptStats, Policy, Profile,
     WAIT32_IMPORT, WAIT64_IMPORT,
@@ -260,20 +261,28 @@ fn type_section(
     profile: Profile,
     helpers: u32,
     start_wrapper: bool,
+    notes: Option<&Notes>,
 ) -> Result<Vec<u8>, InterruptError> {
     let supervised = profile == Profile::Supervised;
     let mut reader = input.reader(id::TYPE);
     let count = reader.read_var_u32()?;
     let extra = profile.added_imports() + helper_types(helpers) + u32::from(start_wrapper);
+    let extra = extra + notes.map_or(0, |notes| 1 + notes.count());
     let mut out = recount(&reader, count + extra)?;
     out.extend([FUNC_TYPE, 0, 1, I32]);
     if supervised {
         out.extend([FUNC_TYPE, 4, I32, I32, I64, I32, 1, I32]);
         out.extend([FUNC_TYPE, 4, I32, I64, I64, I32, 1, I32]);
     }
+    if notes.is_some() {
+        out.extend([FUNC_TYPE, 4, I32, I32, I64, I64, 1, I64]);
+    }
     if helpers > 0 {
         out.extend([FUNC_TYPE, 1, I32, 1, I32]);
         out.extend([FUNC_TYPE, 3, I32, I32, I32, 0]);
+    }
+    if let Some(notes) = notes {
+        out.extend_from_slice(&notes.types);
     }
     if start_wrapper {
         out.extend([FUNC_TYPE, 0, 0]);
@@ -294,6 +303,7 @@ struct Imports {
     tables: u32,
     memories: u32,
     shared_env_memories: u32,
+    initial_pages: u64,
     globals: u32,
 }
 
@@ -316,6 +326,7 @@ fn imports(input: &Input<'_>, types: &[Signature]) -> Result<Imports, InterruptE
             TypeRef::Func(_) | TypeRef::FuncExact(_) => summary.functions += 1,
             TypeRef::Memory(memory) => {
                 summary.memories += 1;
+                summary.initial_pages = memory.initial;
                 summary.shared_env_memories += u32::from(shared_env(module, name, memory));
             }
             TypeRef::Global(_) => summary.globals += 1,
@@ -456,10 +467,11 @@ fn import_section(
     imports: &Imports,
     types: u32,
     profile: Profile,
+    notes: bool,
 ) -> Result<Vec<u8>, InterruptError> {
     let mut reader = input.reader(id::IMPORT);
     reader.read_var_u32()?;
-    let added = profile.added_imports();
+    let added = profile.added_imports() + u32::from(notes);
     let mut out = recount(&reader, imports.count + added)?;
     let mut append = |name: &str, ty: u32| {
         HOST_MODULE.encode(&mut out);
@@ -471,6 +483,9 @@ fn import_section(
     if profile == Profile::Supervised {
         append(WAIT32_IMPORT, types + 1);
         append(WAIT64_IMPORT, types + 2);
+    }
+    if notes {
+        append(notes::IMPORT, types + profile.added_imports());
     }
     Ok(out)
 }
@@ -524,7 +539,8 @@ fn global_section(
     let mut reader = input.reader(id::GLOBAL);
     let count = reader.read_var_u32()?;
     let mut out = Vec::new();
-    (count + 1).encode(&mut out);
+    let extra = context.notes.as_ref().map_or(0, |_| notes::GLOBALS);
+    (count + 1 + extra).encode(&mut out);
     for _ in 0..count {
         let start = reader.original_position() as usize;
         types::value_type(&mut reader.clone())?;
@@ -532,6 +548,9 @@ fn global_section(
         let end = reader.original_position() as usize;
         out.extend_from_slice(&input.bytes[start..end]);
         code::expression(input.bytes, &mut reader, &mut out, context, stats)?;
+    }
+    if let Some(notes) = &context.notes {
+        notes.globals(&mut out);
     }
     out.extend([I32, MUTABLE, op::I32_CONST]);
     (interval as i32).encode(&mut out);
@@ -544,13 +563,14 @@ fn export_section(
     context: &Context,
     extra_tables: &[(String, u32)],
 ) -> Result<Option<Vec<u8>>, InterruptError> {
-    if input.range(id::EXPORT).is_none() && extra_tables.is_empty() {
+    if input.range(id::EXPORT).is_none() && extra_tables.is_empty() && context.notes.is_none() {
         return Ok(None);
     }
     let mut reader = input.reader(id::EXPORT);
     let count = reader.read_var_u32()?;
     let mut out = Vec::new();
-    (count + extra_tables.len() as u32).encode(&mut out);
+    let extra = context.notes.as_ref().map_or(0, |_| notes::GLOBALS);
+    (count + extra_tables.len() as u32 + extra).encode(&mut out);
     for _ in 0..count {
         let start = reader.original_position() as usize;
         reader.skip_string()?;
@@ -566,6 +586,9 @@ fn export_section(
             _ => index,
         };
         index.encode(&mut out);
+    }
+    if let Some(notes) = &context.notes {
+        notes.exports(&mut out);
     }
     for (name, table_idx) in extra_tables {
         name.as_str().encode(&mut out);
@@ -871,7 +894,7 @@ pub(super) fn rewrite(
     choose: Option<Choose>,
 ) -> Result<(Vec<u8>, InterruptStats, FunctionMap), InterruptError> {
     let supervised = options.profile == Profile::Supervised;
-    let added_imports = options.profile.added_imports();
+    let added_imports = options.profile.added_imports() + u32::from(options.store_notes.is_some());
     let input = Input::read(bytes)?;
     let mut output = Output {
         rewritten: Default::default(),
@@ -890,37 +913,72 @@ pub(super) fn rewrite(
         Some(_) => bulk::helpers(imports.memories + defined_memories > 0),
         None => 0,
     };
-    let types_out = type_section(&input, options.profile, helpers, imported_start.is_some())?;
+    memories(&input, &imports, supervised)?;
+    let global = imports.globals + input.reader(id::GLOBAL).read_var_u32()?;
+    let first = imports.functions + added_imports;
+    let mut notes = options
+        .store_notes
+        .map(|address| {
+            Notes::new(
+                bytes,
+                address,
+                options.profile,
+                imports.initial_pages,
+                first + helpers,
+                global,
+            )
+        })
+        .transpose()?;
+    let noted = notes.as_ref().map_or(0, Notes::count);
+    let waits_at = first + helpers + noted + input.reader(id::FUNCTION).read_var_u32()?;
+    if let Some(notes) = &mut notes {
+        notes.add_atomics(first - 1, [waits_at, waits_at + 1]);
+    }
+    let types_out = type_section(
+        &input,
+        options.profile,
+        helpers,
+        imported_start.is_some(),
+        notes.as_ref(),
+    )?;
     output.set(id::TYPE, types_out);
-    let imports_out = import_section(&input, &imports, type_count, options.profile)?;
+    let imports_out = import_section(
+        &input,
+        &imports,
+        type_count,
+        options.profile,
+        notes.is_some(),
+    )?;
     output.set(id::IMPORT, imports_out);
     // The added types follow the input's, one per added import, then the helpers', then the start
     // wrapper's.
     let helper_type = type_count + added_imports;
+    let first_note_type = helper_type + helper_types(helpers);
     let helper_functions: Vec<u32> = bulk::counts(helpers)
         .map(|counts| helper_type + u32::from(!counts))
+        .chain(first_note_type..first_note_type + noted)
         .collect();
     let mut wrapper_types = Vec::new();
     if supervised {
         wrapper_types.extend([type_count + 1, type_count + 2]);
     }
     if imported_start.is_some() {
-        wrapper_types.push(helper_type + helper_types(helpers));
+        wrapper_types.push(first_note_type + noted);
     }
     let function_count = function_section(&input, &mut output, &helper_functions, &wrapper_types)?;
     let defined_tables = tables(&input)?;
-    memories(&input, &imports, supervised)?;
-    let defined_globals = input.reader(id::GLOBAL).read_var_u32()?;
+
     // The helpers come before the defined functions. The wrappers follow them: the waits', then
     // the start function's.
-    let added_functions = added_imports + helpers;
+    let added_functions = added_imports + helpers + noted;
     let first_added = imports.functions + added_functions + function_count;
     let waits = supervised.then_some([first_added, first_added + 1]);
     let start_wrapper = imported_start.map(|_| first_added + 2 * u32::from(supervised));
     let total_functions = first_added + wrapper_types.len() as u32;
-    let countdown_global = imports.globals + defined_globals;
+    let countdown_global = global + notes.as_ref().map_or(0, |_| notes::GLOBALS);
     let fatal_fidx = imports.functions;
-    let context = Context {
+    let mut context = Context {
+        notes,
         imported_functions: imports.functions,
         added_functions,
         helpers: (helpers > 0).then_some(Helpers {
@@ -982,16 +1040,20 @@ pub(super) fn rewrite(
         _ => Entries::All,
     };
     let places = Places {
+        note_range: context.notes.as_ref().map(|notes| notes.range),
         first: imports.functions + added_imports,
         countdown: countdown_global,
         fatal: fatal_fidx,
         interval: options.interval,
     };
-    let helper_bodies = match helpers {
+    let mut helper_bodies = match helpers {
         0 => Vec::new(),
         _ => places.bodies(&context.checkpoint, helpers),
     };
-    stats.helpers = helpers;
+    if let Some(notes) = &mut context.notes {
+        helper_bodies.append(&mut notes.bodies);
+    }
+    stats.helpers = helpers + noted;
     let code_input = CodeInput {
         function_count,
         helpers: &helper_bodies,
@@ -1067,6 +1129,7 @@ pub(crate) fn finalize_uninstrumented(
         &|fidx| fidx,
     );
     let identity_context = Context {
+        notes: None,
         imported_functions: draft.imported_functions,
         added_functions: 0,
         helpers: None,

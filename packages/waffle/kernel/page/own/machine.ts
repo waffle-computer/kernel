@@ -75,19 +75,26 @@ export async function startSystem(
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),
     openLanes: () => system.openLanes(),
-    compileAhead: (path) => system.compileAhead(path),
+    compiler: "document" in globalThis ? system.compiler : undefined,
+    compileAhead: (program) => system.compileAhead(program),
     placeCopies: (...given) => system.forkFiles.place(...given),
     offerBytes: (...given) => system.programBytes.offer(...given),
     remember: (program) => system.remembered?.note([program]),
     packedProblem,
     lostChanges,
-    stop: async () => {
-      lostChanges?.end()
-      // Whoever has lost the volume was told of it, and has nothing left to save.
-      if ((await system.stop()) || system.loss !== undefined) return true
-      return system.saveFailure
-    },
+    stop: () => stopSystem(system, lostChanges),
   }
+}
+/** True, or why something isn't saved. */
+export async function stopSystem(
+  system: Pick<System, "stop" | "loss" | "saveFailure">,
+  lostChanges: Pick<LostChanges, "end" | "back"> | undefined,
+): Promise<true | string> {
+  lostChanges?.end()
+  // A hidden page may have noted bytes of a mapped file that were saved since. No time of the volume says so to the next page.
+  const isSaved = await system.stop(() => lostChanges?.back())
+  // Whoever has lost the volume was told of it, and has nothing left to save.
+  return isSaved || system.loss !== undefined || system.saveFailure
 }
 /** Only a saved volume can have less than its last page. */
 function lostChangesOf(

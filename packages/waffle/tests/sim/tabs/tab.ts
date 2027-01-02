@@ -3,6 +3,7 @@ import { Head } from "../../../kernel/tables/store.ts"
 import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks } from "../engine.ts"
 import type { Page, Worker } from "./browser/browser.ts"
+import { NO_REASON } from "./names.ts"
 import type * as pageProgram from "./page-program.ts"
 import { WORKSPACE } from "./protocol.ts"
 
@@ -77,8 +78,8 @@ export class Tab {
   wasHidden = false
   /** Settled when its page has heard that it is hidden. */
   hiding: Promise<void> = Promise.resolve()
-  /** Its disk Worker has told the page that it is there. */
-  hasDiskSpoken = false
+  /** Its page has heard that the disk Worker is there, and the Worker has the answer. */
+  hasHeardDisk = false
   /** Its disk Worker is at work on a save. */
   isSaving = false
   /** Its disk Worker has opened the workspace's file, now or before. */
@@ -89,6 +90,12 @@ export class Tab {
    * later, and by then another clear can have mended them.
    */
   isRefusedByChance: boolean | undefined
+  /** Its last disk Worker has read the site's sign. */
+  private hasSign = false
+  /** The same, and a clear has begun since. So that Worker can tell. */
+  private hasOldSign = false
+  /** What Firefox said when it refused its last disk Worker an answer about its files, each time that one couldn't know of the clear. */
+  private readonly refusals = new Set<string>()
   /** Since its last start, an old tab's question from before a clear has deleted the site's files. Nobody has told this one. */
   hasLostFiles = false
   /** So many of its changes are in the workspace's file. */
@@ -130,6 +137,27 @@ export class Tab {
     if (this.page.workers.at(-1)?.actor.name !== client) return
     this.isRefusedByChance = isByChance && this.isRefusedByChance !== false
   }
+  /** It has a new disk Worker. */
+  forgetsSign(): void {
+    this.hasSign = this.hasOldSign = false
+    this.refusals.clear()
+  }
+  readsSign(client: string): void {
+    this.hasSign ||= this.page.workers.at(-1)?.actor.name === client
+  }
+  /** The page hears of it later. By then the Worker can have a new sign, and another clear can have begun. */
+  isRefusedAnswer(client: string, error: DOMException | undefined): void {
+    if (this.page.workers.at(-1)?.actor.name !== client || this.hasOldSign) return
+    this.refusals.add(error ? String(error) : NO_REASON)
+  }
+  /** Its start can't know that there was a clear, and this message says what the browser said. */
+  isRefusedUnawares(message: string): boolean {
+    return !this.isReady && Array.from(this.refusals).some((says) => message.includes(says))
+  }
+  clearBegins(): void {
+    this.hasClearBegun = this.hasRuntimeClearBegun = true
+    this.hasOldSign ||= this.hasSign
+  }
   /** The site's data is gone, and with it the files that its runtime has open. */
   isCleared(): void {
     this.clears++
@@ -155,6 +183,12 @@ export class Tab {
   get isRunning(): boolean {
     const { isStopped, isBusy, standing } = this.page
     return this.isOpen && !isStopped && !isBusy && !standing
+  }
+  get hasLocks(): boolean {
+    const { locks, workers } = this.page
+    return (
+      locks.entries(this.name) > 0 || workers.some(({ actor }) => locks.entries(actor.name) > 0)
+    )
   }
   /** The disk Worker that has the volume's lock. */
   get holder(): Worker | undefined {

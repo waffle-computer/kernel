@@ -10,9 +10,11 @@ import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
   Ask,
+  CLEAR_BLOCK,
   type FirstMemory,
   type OutsideMemory,
   PAGE,
+  PAGE_LIMIT,
   RESET,
   SIZE_CALLS,
   SizeCall,
@@ -20,13 +22,16 @@ import {
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./task/host-calls.ts"
 import { wantedBy } from "../abi/wanted.ts"
+import type { MappedPrograms } from "../shared-memory/entry/contract.ts"
+import type { NotedProgram } from "../shared-memory/exchange/contract.ts"
+import type { ProgramEntry } from "../shared-memory/entry/program-entry.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
 const RED_ZONE = 128
 export { PAGE }
 
-export interface Exports {
+export interface Exports extends Partial<NotedProgram> {
   readonly memory: WebAssembly.Memory
   /** The size of this run in pages, for a private memory. */
   readonly __waffle_pages?: WebAssembly.Global<"i32">
@@ -74,6 +79,10 @@ export interface Place {
   /** The memory of the program, and the part of the core beside it. */
   readonly memory: WebAssembly.Memory
   readonly beside: Beside
+  /** What the program and the copies for its forks call instead of `memory.atomic.notify`. */
+  readonly wakes: WebAssembly.ImportValue
+  /** Only for a program that can map files. */
+  readonly entry: ProgramEntry | undefined
 }
 
 /** A compiled program. */
@@ -258,27 +267,44 @@ export function answeredHere(
   const seat = newSeat(undefined as unknown as Task)
   return { seat, guest, imports: makeGuestImports(wanted, seat, guest, calls, placement) }
 }
-/** `given` is the memory of a program with threads, or one that another program has left. */
+/**
+ * `given` is the memory of a program with threads, or one that another program has left. Without `mapped` no program can use a file
+ * that somebody has mapped.
+ */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: WorkerCalls,
   placement: Placement<Task>,
   core: RustCore,
   given?: WebAssembly.Memory,
+  mapped?: MappedPrograms,
 ): Place {
-  const { seat, guest, imports } = answeredHere(program.wanted, calls, placement)
+  const { wanted } = program
+  const { seat, guest, imports } = answeredHere(wanted, calls, placement)
   const memory = given ?? new WebAssembly.Memory(program.outside!)
+  const entry = mapped?.enter({ wanted, memory }, seat, guest, placement)
   const beside = core.beside(
     memory,
     () => guest.pages(),
     imports,
     placement.budget,
-    core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
-      beside.resumeTransfer(fd, at, left, how, socket, until, before),
+    core.waitsOf(
+      seat,
+      calls,
+      placement,
+      (fd, at, left, how, socket, until, before): number =>
+        beside.resumeTransfer(fd, at, left, how, socket, until, before),
+      { files: mapped?.files(), work: entry && mapped?.work(seat, placement, entry) },
     ),
     seat.broken,
   )
-  return { seat, guest, imports, pause: () => placement.pause(seat), memory, beside }
+  // Around what the bridge offers, which reaches the raw imports by itself. So each call has one exchange.
+  const wakes = entry?.surround(imports, wanted, beside.wake) ?? beside.wake
+  const pause = (): WebAssembly.ImportValue => {
+    const own = placement.pause(seat)
+    return entry?.aroundPause(own) ?? own
+  }
+  return { seat, guest, imports, pause, memory, beside, wakes, entry }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
@@ -320,6 +346,7 @@ export function instantiate(
     spoiled: false,
     used: false,
   }
+  place.entry?.connect({ exports, isCaptured: () => isCaptured(image) })
   if (typeof given !== "function") return image
   if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
   exports.__waffle_ask!.set(
@@ -347,7 +374,7 @@ function connect(
     wrapped("", () => size.value, broken),
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
-  calls.set(SizeCall.WAKE, place.beside.wake)
+  calls.set(SizeCall.WAKE, place.wakes)
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
@@ -598,9 +625,18 @@ function resize({ size, place: { guest }, number, exports }: Image, pages: numbe
   const old = size.value
   const { all } = guest
   if (old > pages) all.fill(0, pages * PAGE, old * PAGE)
-  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, all.length)
+  if (number === NONE) clearToEnd(all, Math.max(old, pages) * PAGE, exports.__waffle_clear)
   size.value = pages
   guest.follow()
+}
+/** Clears a whole memory from the address `from`, which begins a page. */
+function clearToEnd(all: Uint8Array, from: number, clear: Exports["__waffle_clear"]): void {
+  if (from === all.length) return
+  if (all.length < PAGE_LIMIT * PAGE) return clear(from, all.length)
+  // 4 GiB end at 2 ** 32, which is 0 for the program. So its function goes up to the last block.
+  const last = all.length - CLEAR_BLOCK
+  clear(from, last)
+  all.fill(0, last)
 }
 /** Put a saved program into `image`. */
 export const restore = (image: Image, snapshot: Snapshot): void =>
