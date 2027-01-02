@@ -218,7 +218,7 @@ export class ProgramFinder {
 
   /** The program in a file that is open. */
   programIn({ contents, key }: ProgramFile): Program {
-    const known = contents.pending ? this.inImage(contents.pending.facts) : NONE
+    const known = contents.pending ? this.knownNumber(contents.pending.facts) : NONE
     return known === NONE ? this.programs.in(key) : this.programs.of(known)
   }
 
@@ -288,11 +288,11 @@ export class ProgramFinder {
     if (typeof result !== "number") this.tell(program, result)
     return -ENOEXEC
   }
-  /** Looks at the open file again, until its contents are there or it is one of the image. */
+  /** Looks at the open file again, until its contents are there or its program is known. */
   private arrived(p: Task, start: Starting, contents: StoredContents): number {
     const now = contents.now()
     if (typeof now === "number") return now
-    const known = this.inImage(now)
+    const known = this.knownNumber(now)
     if (known !== NONE) {
       const program = this.programs.of(known)
       if (!start.hasAdapter) return start.finds(program)
@@ -315,11 +315,14 @@ export class ProgramFinder {
 
   /** The program in a file, when that is certain without a look into it. */
   private knownIn(file: ProgramFacts): Program | undefined {
-    const program = this.inImage(file)
+    const program = this.knownNumber(file)
     return program === NONE ? this.programs.settledIn(file.key) : this.programs.of(program)
   }
-  /** The program of the system image that is this file, or `NONE`. */
-  private inImage({ source }: ProgramFacts): number {
-    return source ? this.calls.image.find(source) : NONE
+  /** A pending file can run if every Worker has its bytes or the page has sent its module. */
+  private knownNumber({ source, size }: ProgramFacts): number {
+    if (!source) return NONE
+    const { image } = this.calls
+    const own = image.find(source)
+    return own === NONE ? image.vouched.compiledAt(source, size) : own
   }
 }

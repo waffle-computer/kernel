@@ -11,14 +11,7 @@ import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission/admitted.ts"
 import { MAIN, type Prepared } from "./first-memory.ts"
 import { NONE } from "../tables/layout.ts"
-import {
-  memoryIn,
-  PackedError,
-  type PackedFork,
-  packedIn,
-  packedOf,
-  versionProblem,
-} from "./packed.ts"
+import { memoryIn, PackedError, type PackedFork, packedOf, versionProblem } from "./packed.ts"
 import { isPacked } from "./prepare/packed-end.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import type { Compiled, ForkParts } from "./program.ts"
@@ -59,18 +52,11 @@ export async function compile(
   signal?: AbortSignal,
 ): Promise<Compiled> {
   if (id !== NONE && isPacked(source)) {
-    checkVersion(source)
     return unpack(id, await WebAssembly.compile(source), source)
   }
-  const prepared =
-    id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
+  if (id !== NONE) return compilePrepared(source, id, checked)
+  const prepared = await letIn(source, admission, checked, signal)
   return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
-}
-/** Throws for one that this kernel can't run. */
-function checkVersion(source: Uint8Array): void {
-  const packed = packedIn(source)
-  const problem = versionProblem(packed)
-  if (problem) throw new PackedError(`The program ${packed.id} ${problem}`)
 }
 /** The same without a turn of the event loop. */
 export function compileNow(
@@ -80,7 +66,6 @@ export function compileNow(
   checked = false,
 ): Compiled {
   if (id !== NONE && isPacked(source)) {
-    checkVersion(source)
     return unpack(id, new WebAssembly.Module(source), source)
   }
   if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
@@ -96,8 +81,19 @@ function compiledFrom(
   const fork = forkPartsOf(module, source, id !== NONE)
   return { id, module, first, outside, again, shared, long, tables, fork }
 }
-function unpack(id: number, module: WebAssembly.Module, source: Uint8Array): Compiled {
+/** Wafflify output with a receipt but without the packer's changes. */
+export async function compilePrepared(
+  source: Uint8Array<ArrayBuffer>,
+  id = NONE,
+  checked = false,
+): Promise<Compiled> {
+  const prepared = prepare(source, checked)
+  return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
+}
+export function unpack(id: number, module: WebAssembly.Module, source: Uint8Array): Compiled {
   const packed = packedOf(module)
+  const problem = versionProblem(packed)
+  if (problem) throw new PackedError(`The program ${packed.id} ${problem}`)
   const { first, again, shared, long, fork } = packed
   return {
     id,

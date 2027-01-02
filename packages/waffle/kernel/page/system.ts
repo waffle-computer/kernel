@@ -1,4 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
+import { WorkerEnded, type StreamFailure } from "../late/program-response.ts"
+import type { Compiler } from "./api/catalog/stream.ts"
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
 import { wordsOf, unlessTold } from "../core.ts"
@@ -209,6 +211,7 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+const COMPILER_LOOKS = 48
 /** The Worker that answers lanes ends what was killed at once. When it has not after so many looks, it never will. */
 const DEAF_LOOKS = 20
 const SAVE_LIMIT_MS = 10_000
@@ -225,7 +228,7 @@ const STUCK_AT_END =
   "A Worker stopped in the middle of a change and did not end in time. Changes since the last completed save are lost. " +
   "Reload the page before you open the workspace again."
 const startFailed = (number: number): Error => new Error(`Worker ${number} could not be started`)
-const workerEnded = (number: number): Error => new Error(`Worker ${number} was ended`)
+const workerEnded = (number: number): Error => new WorkerEnded(`Worker ${number} was ended`)
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
   errno: Errno.EIO,
@@ -896,8 +899,29 @@ export class System {
     // It may not join later, even if it has not yet asked for its lock.
     this.kernel.allow(number, NO_BIRTH)
   }
-  private send({ worker }: Remote, message: ToWorker): void {
+  private send({ worker }: Remote, message: ToWorker, transfer?: Transferable[]): void {
+    if (transfer) return worker.postMessage(message, transfer)
     worker.postMessage(message)
+  }
+  /** The compiler hasn't adopted the result. Send the numbered module back to it as well. */
+  readonly compiler: Compiler = {
+    compile: async (output, port, url, signal) => {
+      // A lost home Worker gives up its number only after burial. A replacement can take the call as soon as it joins.
+      for (let left = COMPILER_LOOKS; left > 0 && !this.remotes.has(this.anyNumber); left--) {
+        if (this.isEnding || !this.lost.has(HOME)) break
+        signal.throwIfAborted()
+        await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
+      }
+      return this.call<Compiled | StreamFailure>(
+        "compileStream",
+        [output, port, url, this.options.host.checked],
+        undefined,
+        this.anyNumber,
+        signal,
+        [port],
+      )
+    },
+    share: (compiled) => this.share(compiled, NONE),
   }
   private share(compiled: Compiled, from: number, bytes?: Uint8Array): void {
     const { id, fork } = compiled
@@ -905,8 +929,9 @@ export class System {
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.programBytes.heard(id, fork !== undefined && !isWhole(compiled), bytes)
-    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
+    // A failed send must not suppress a retry to Workers that haven't heard yet.
     this.tellOthers({ compiled }, from)
+    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
   }
   private shareFile(compiledFile: CompiledFile, from: number): void {
     this.compiledFiles.add(compiledFile)
@@ -1223,19 +1248,20 @@ export class System {
     onText?: (text: string) => void,
     number = HOME,
     signal?: AbortSignal,
+    transfer?: Transferable[],
   ): Promise<T> {
     if (this.stopped) return Promise.reject(this.givenUp)
     const remote = this.remotes.get(number)
     if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
     if (signal?.aborted) return Promise.reject(signal.reason)
-    if (remote.works) return this.postCall(remote, op, args, onText)
+    if (remote.works) return this.postCall(remote, op, args, onText, transfer)
     // The replacement can receive messages while it still waits for its Web Locks.
     return unlessAborted(remote.ready, signal).then((hasStarted) => {
       if (this.stopped) throw this.givenUp
       signal?.throwIfAborted()
       if (!hasStarted) throw startFailed(number)
       if (!remote.works || this.remotes.get(number) !== remote) throw workerEnded(number)
-      return this.postCall<T>(remote, op, args, onText)
+      return this.postCall<T>(remote, op, args, onText, transfer)
     })
   }
   private postCall<T>(
@@ -1243,12 +1269,13 @@ export class System {
     op: string,
     args: readonly unknown[],
     onText?: (text: string) => void,
+    transfer?: Transferable[],
   ): Promise<T> {
     const id = this.nextId++
     const { promise, resolve, reject } = Promise.withResolvers<T>()
     this.waiting.set(id, { number: remote.number, resolve, reject, onText })
     try {
-      this.send(remote, { id, op, args })
+      this.send(remote, { id, op, args }, transfer)
     } catch (error) {
       this.waiting.delete(id)
       reject(error)
