@@ -1816,11 +1816,11 @@ export const cases = {
   ),
   /**
    * The file with the highest number is deleted, and a new tree has only what is left. The next owner must not give that
-   * number away again.
+   * number away again. By then both root records lead to a tree from after the removal, so that the log doesn't tell of it.
    */
   "number-of-a-deleted-file": scenario(
     CHROMIUM,
-    turn([write, other, sync, unlinkOther, sync, rest, ...namesTree], NEW_TREES),
+    turn([write, other, sync, unlinkOther, sync, rest, ...settlesTrees], NEW_TREES),
     turn([op(OpKind.WRITE, { path: "/c", length: BLOCK }), sync]),
     turn([read]),
   ),
