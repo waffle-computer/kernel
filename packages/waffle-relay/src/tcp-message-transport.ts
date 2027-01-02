@@ -1,4 +1,5 @@
 import {
+  DRAIN_MS,
   MAX_OPEN_BYTES,
   NORMAL_CLOSE,
   PROTOCOL_CLOSE,
@@ -9,7 +10,7 @@ import {
   type ResetCode,
   type TcpFrame,
 } from "./tcp-protocol.js"
-import type { FrameTransport, TcpFlow, CleanupBudget } from "./tcp-flow.js"
+import type { FrameTransport, TcpFlow } from "./tcp-flow.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
 
 function encodeMessage(frame: TcpFrame): Uint8Array<ArrayBuffer> {
@@ -54,22 +55,18 @@ export class MessageTransport implements FrameTransport {
     await this.ws.send(bytes)
   }
   finish(): Promise<void> {
-    if (!this.ended) this.closeOnce(NORMAL_CLOSE)
+    this.closeOnce(NORMAL_CLOSE)
     return this.closed.promise
   }
-  reset(code: ResetCode, budget?: CleanupBudget): Promise<void> {
+  /** The close frame goes behind everything written, so the relay reads all of it first. */
+  reset(code: ResetCode): Promise<void> {
     this.closeOnce(4000 + code)
-    if (this.ended) return this.closed.promise
-    let remaining = 5000
-    try {
-      remaining = budget?.remaining() ?? 5000
-    } catch {
-      remaining = 0
-    }
-    if (this.ws.terminate) this.timer ??= setTimeout(() => this.forceEnd(), remaining)
     return this.closed.promise
   }
-  /** A socket that refuses to close may never report an end, so the refusal is its end. */
+  /**
+   * The first close counts, and the relay has the drain time from there to answer it. A socket that
+   * refuses to close may never report an end, so the refusal is its end.
+   */
   private closeOnce(code: number): void {
     if (this.closeRequested || this.ended) return
     this.closeRequested = true
@@ -78,7 +75,11 @@ export class MessageTransport implements FrameTransport {
     } catch {
       this.letGo()
       this.forceEnd()
+      return
     }
+    // The socket may have reported its end during the call.
+    if (this.ended || !this.ws.terminate) return
+    this.timer = setTimeout(() => this.forceEnd(), DRAIN_MS)
   }
   /** Ends the socket at once where the adapter can. If that fails too, nothing else ends it. */
   private forceEnd(): void {

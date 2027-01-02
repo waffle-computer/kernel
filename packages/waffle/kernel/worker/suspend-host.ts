@@ -126,13 +126,24 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.sleeps(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.beginTime()
       this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
+  }
+  private sleeps(p: Task): Promise<void> {
+    return this.outside(p, (sleeper) => this.wait(sleeper))
+  }
+  /** `work` of a call of `p`, whose program is out of its shared mappings meanwhile. It is left out when `p` is ended before. */
+  private outside(p: Task, work: (p: Task) => Promise<void>): Promise<void> {
+    const entry = p.image?.place.entry
+    if (!entry) return work(p)
+    const sleep = (sleeper: Task): Promise<void> => this.wait(sleeper)
+    const isOver = (sleeper: Task): boolean => this.calls.gone(sleeper)
+    return entry.outside(p, work, { sleep, isOver })
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -566,7 +577,7 @@ export class SuspendHost extends Host {
     )
       this.begin(image)
   }
-  private begin(image: Image): void {
+  protected begin(image: Image): void {
     this.resumed()
     this.enter(image)
   }
@@ -753,7 +764,7 @@ export class SuspendHost extends Host {
 
   protected dispatcher(image: Image, dispatch: () => number): () => Promise<number> {
     const { seat } = image.place
-    const enter = this.entrance.dispatch(dispatch)
+    const enter = this.entrance.dispatch(image.place.entry?.aroundHandlers(dispatch) ?? dispatch)
     return async () => {
       const { proc } = seat
       proc.handlers++
@@ -864,6 +875,11 @@ export class SuspendHost extends Host {
       this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
     }
+    const arriving = this.arrives(image)
+    if (arriving) {
+      const next = (): Image | undefined => (p.over === undefined ? image : this.left(image, LEAVE))
+      return this.inTurns(image, arriving.then(next))
+    }
     this.startClock(p)
     const done = image.start() as Promise<unknown>
     if (this.hasLeft(p, image)) {
@@ -902,6 +918,12 @@ export class SuspendHost extends Host {
     const { proc } = image.place.seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
+    const departing = this.departs(image, error)
+    if (departing)
+      return this.inTurns(
+        image,
+        departing.then(() => this.left(image, error)),
+      )
     if (error === undefined && this.captured(image)) {
       this.stopClock(proc)
       if (this.lacksCopies(image)) return this.inTurns(image, this.waitForCopies(image))
@@ -1001,19 +1023,23 @@ export class SuspendHost extends Host {
     return image
   }
   /**
-   * As `Calls.forkCall`. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the
-   * threads, and it is the one that does.
+   * As `Calls.forkCall`. The child fills its mappings from the files when it begins, and `p` can still stand still then. So what `p` has
+   * stored is in the files before the copy. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until
+   * nobody holds the threads, and it is the one that does.
    */
   async forkCall(p: Task, record: number): Promise<number> {
+    await this.outside(p, () => this.forkOutside(p, record))
+    return this.calls.gone(p) ? GONE : p.forkResult
+  }
+  private async forkOutside(p: Task, record: number): Promise<void> {
     this.stopClock(p)
     const errno = await this.repeat(p, () => this.mayForkCall(p))
-    if (errno === BLOCK) return GONE
+    if (errno === BLOCK) return
     if (errno === 0) await this.beginInCopy(p, record)
     else p.forkResult = errno
     // Also one that is refused may have waited. It may have been stopped meanwhile, or another thread copies their memory now.
     if (!this.mayRun(p)) await this.stand(p)
     this.startClock(p)
-    return this.calls.gone(p) ? GONE : p.forkResult
   }
   private async beginInCopy(p: Task, record: number): Promise<void> {
     const child = await this.copyWhileHeld(p.image!, p, (copy, task) => {
@@ -1059,7 +1085,7 @@ export class SuspendHost extends Host {
     if (image.lenders.length > 0) this.split(image, false)
     return image.lenders.length === 0
   }
-  private split(image: Image, childGoesOn: boolean): void {
+  protected split(image: Image, childGoesOn: boolean): void {
     const lenders = this.free(image)
     const lender = this.nextLender(lenders)
     if (!lender) return

@@ -5,7 +5,7 @@
 
 /** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
-/** The custom section of both files that says of which build they are, see `mustBeOurs` in `kernel/core/load.ts`. */
+/** The custom section of each file that says of which build it is, see `mustBeOurs` in `kernel/core/load.ts`. */
 export const BUILD_SECTION = "build"
 /** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
 export const CUT_OFF = "cut_off"

@@ -9,7 +9,7 @@ import { auditKernel } from "../audit/kernel.ts"
 import { bootReleased } from "../check.ts"
 import { countPages } from "../given-memory.ts"
 import { testReleased } from "../program-tests.ts"
-import { sh } from "./driver.ts"
+import { type Launch, sh } from "./driver.ts"
 
 const KEPT = 2
 const STAGES = 6
@@ -31,8 +31,8 @@ async function boot(restMs: number, pages = PAGES, slots = KEPT): Promise<Suspen
   opened.push(host)
   return host
 }
-async function runs(host: SuspendHost, script: string): Promise<void> {
-  expect(await sh(host, script)).toMatchObject({ status: 0, err: "" })
+async function runs(host: SuspendHost, script: string, more?: Partial<Launch>): Promise<void> {
+  expect(await sh(host, script, more)).toMatchObject({ status: 0, err: "" })
   expect(host.slots.counts.wrong).toEqual([])
 }
 async function until(isSo: () => boolean): Promise<void> {
@@ -41,7 +41,11 @@ async function until(isSo: () => boolean): Promise<void> {
 const idle = (host: SuspendHost): number => host.kernel.memoriesHeld() - host.slots.inUse.memories
 
 let bursts = 0
-/** Each stage reads until the first one ends, and that waits until all of them run. `meanwhile` looks at the Worker then. */
+/**
+ * Each stage reads until the first one ends, and that waits until all of them run. `meanwhile` looks at the Worker then.
+ * A `cat` grows before it first reads, and the Worker notes only when a program begins or ends how much all have. So the
+ * burst may end only once a line has come through every `cat`.
+ */
 async function together(
   host: SuspendHost,
   stage: string,
@@ -50,10 +54,12 @@ async function together(
 ): Promise<void> {
   const go = `/work/go-${bursts++}`
   const stages = Array.from({ length: STAGES }, () => stage)
-  const pipeline = [`until [ -e ${go} ]; do :; done`].concat(stages).join(" | ")
-  const running = runs(host, `${pipeline}${after}`)
+  const pipeline = [`{ echo; until [ -e ${go} ]; do :; done; }`].concat(stages).join(" | ")
+  const line = Promise.withResolvers<void>()
+  const running = runs(host, `${pipeline}${after}`, { stdout: () => line.resolve() })
   // The shell and the first stage run as well.
   await until(() => host.slots.inUse.memories >= STAGES + 2)
+  if (stage === "cat") await Promise.race([line.promise, running])
   meanwhile()
   await runs(host, `> ${go}`)
   await running

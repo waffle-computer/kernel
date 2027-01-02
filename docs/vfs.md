@@ -114,8 +114,10 @@ await mounts.unmount(cache.id)
 - **The place** is a directory that exists. With `createMountPoint: true` missing directories are made, and they stay when
   the mount fails. What the directory has is hidden until the mount is gone. Links are followed, but one that a program can
   have made fails with `EACCES`. A second mount at the same place fails with `EBUSY`.
-- **`unmount(id)`** deletes all files of a `tmpfs`. It fails with `EBUSY` while a file or folder in it is open, while it is a
-  program's current directory, and while another mount is in it. The root can't be unmounted.
+- **`unmount(id)`** deletes all files of a `tmpfs`. It fails with `EBUSY` while a file or folder in it is open or mapped,
+  while it is a program's current directory, and while another mount is in it. A file that is mapped with `mmap` counts until
+  it has been let go, also when nobody has it open any more. That can be a moment after the last program has unmapped it or
+  ended, so `unmount` can still fail right after the end of a program and work a little later. The root can't be unmounted.
 - **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
@@ -208,7 +210,7 @@ when the owner of a `posix` range waits for one of the page's.
 `runtime.filesystem` reads and writes whole files by their absolute paths:
 
 - `readFile` and `readText` answer `undefined` only when nothing has that name. For a directory they fail with
-  `EISDIR`. Earlier versions answered `undefined` there too.
+  `EISDIR`.
 - `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it,
   up to 16,384 directories deep. It fails with `ENOTEMPTY` for a deeper tree, of which a part can be gone then.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
@@ -229,7 +231,8 @@ several changes, one after another:
 
 - a new file, which is there without contents first,
 - contents of more than 256 KiB,
-- contents that are shorter than the old ones.
+- contents that are shorter than the old ones,
+- a file that a program has mapped with `MAP_SHARED`, now or earlier.
 
 Between two of them:
 
@@ -239,6 +242,8 @@ Between two of them:
 - The disk can save the file as it is at that moment. When the tab closes or crashes then, the file stays like that.
   So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
   `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
+- The disk can turn out to be full. Then `writeFile` fails, and a file that was there before can have new bytes followed by
+  old ones.
 
 Without room for the new contents, `writeFile` fails with `ENOSPC` and the file keeps what it has. A program of the system, or
 a file whose contents are still to come, has nothing to go back to once the first change is made. So for these the page looks
@@ -457,8 +462,7 @@ at 2.
 ## Shared-memory files
 
 `/dev/shm` holds ordinary files in memory. Programs can share a file by
-name and use `read` and `write`. They cannot map the same file into their
-heaps. See [file sharing limits](guides/shared-memory-files.md).
+name, use `read` and `write`, and [map it](guides/shared-memory-files.md) as shared.
 
 ## Workspace leases
 

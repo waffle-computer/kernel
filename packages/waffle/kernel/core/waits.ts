@@ -12,6 +12,8 @@ import { EINTR } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
+import type { FileParts, MappedImports } from "../shared-memory/entry/contract.ts"
+import { noPartNeeded } from "./mapped-needs.ts"
 import { handles } from "../abi/handling.ts"
 
 /** Synchronous reentry into the bridge, from the promise that owns this transfer. */
@@ -43,7 +45,13 @@ export type Waits = Readonly<
     | "alarm_is_set"
     | "handles"
     | "broken_pipe"
-    | "pause",
+    | "pause"
+    | "mapping_work"
+    | "mapping_futex"
+    | "file_need"
+    | "file_take"
+    | "file_wait"
+    | "file_finish",
     WebAssembly.ImportValue
   >
 >
@@ -88,11 +96,63 @@ function transfer(seat: Seat<Task>, resume: ResumeTransfer): BlockingImport {
   }
 }
 
+/** The kernel has let a program map a file in a Worker that has nothing for that. */
+const unmapped = (() => {
+  throw new Error("This Worker has no part in mapped files")
+}) as WebAssembly.ImportValue
+const NO_WORK = { mapping_work: unmapped, mapping_futex: unmapped } as const
+const NO_FILES = {
+  file_take: unmapped,
+  file_wait: unmapped,
+  file_finish: unmapped,
+} as const
+
+/**
+ * Until a part of a file is free. No handler runs meanwhile, see `Restart.DISK`. Those that are due run at the end of the program's
+ * call, see `called`.
+ */
+export function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
+  /** Whose last look has found nothing. After a kill nobody says that its call is over, and the next process can have its slot. */
+  let waiting: Task | undefined
+  return {
+    arity: 2,
+    restart: Restart.DISK,
+    interrupted() {
+      waiting = undefined
+      return EINTR
+    },
+    call(caller, part) {
+      const { proc } = seat
+      if (waiting !== proc) files.forget(proc.slot)
+      waiting = undefined
+      const answer = files.wait(caller, part)
+      if (answer !== BLOCK) return answer
+      waiting = proc
+      // An earlier wait of this program can have left others.
+      proc.deadline = Infinity
+      proc.forChild = false
+      return BLOCK
+    },
+  }
+}
+/** The calls of a file that somebody has mapped. They are for every program, also for one that maps nothing itself. */
+const fileCalls = (
+  seat: Seat<Task>,
+  placement: Placement<Task>,
+  files: FileParts,
+): Pick<Waits, keyof typeof NO_FILES | "file_need"> => ({
+  file_need: files.need as WebAssembly.ImportValue,
+  file_take: files.take as WebAssembly.ImportValue,
+  file_finish: files.finish as WebAssembly.ImportValue,
+  file_wait: placement.blocking(seat, fileWait(seat, files)),
+})
+
 export function waitsOf(
   seat: Seat<Task>,
   calls: WorkerCalls,
   placement: Placement<Task>,
   resume: ResumeTransfer,
+  { files, work }: MappedImports = { files: undefined, work: undefined },
 ): Waits {
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
@@ -157,5 +217,9 @@ export function waitsOf(
       call: brokenPipe,
     }),
     pause: placement.pause(seat),
+    ...(work ?? NO_WORK),
+    // Every call that waits for the disk asks this first.
+    file_need: (() => noPartNeeded(calls.core.stage)) as WebAssembly.ImportValue,
+    ...(files ? fileCalls(seat, placement, files) : NO_FILES),
   }
 }

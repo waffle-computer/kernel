@@ -11,7 +11,7 @@ export { Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
 export { OriginTaskKind } from "../../../../tools/waffle-sim/origin/tasks.ts"
 export { type Decisions, SeededDecisions } from "../../../../tools/waffle-sim/decisions.ts"
 export { buildProgram, type Mutant, type Program } from "../../../../tools/waffle-sim/program.ts"
-export { PropertyLedger } from "../../../../tools/waffle-sim/properties.ts"
+export { PropertyLedger, WorldProperty } from "../../../../tools/waffle-sim/properties.ts"
 export { formatSeed, parseSeed, type Seed } from "../../../../tools/waffle-sim/random.ts"
 export {
   prepareSubject,

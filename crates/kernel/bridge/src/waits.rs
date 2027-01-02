@@ -6,6 +6,7 @@
 //! let tries = Tries::new(Handled::Restarts);
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
+use crate::homes::{self, Lack};
 use crate::names::reap;
 use crate::turns::{self, caller};
 use crate::{Here, again, disk, host, no_answer, once_free};
@@ -80,6 +81,8 @@ mod state {
 }
 // The highest bit of `layout::step`.
 const _: () = assert!(step::DISK <= state::HOW);
+// Only beside one step. In `Tries::state` these bits mean something else.
+const _: () = assert!((step::CLOEXEC | step::REPORT_FILES) & state::HOW == 0);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -141,6 +144,18 @@ impl Tries {
     pub fn has_done_a_part(&mut self, bytes: u32) {
         self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
+    }
+    /// Whether open files came with the bytes. Those that the program has no room for are closed by now, and one may have been the last
+    /// of an unlinked file. What is left of that goes when the call lets go, because it can wait for the lock: until then the numbers of
+    /// the others are only in the area of this Worker. Without a branch, or the compiler makes the way behind it twice.
+    #[inline(always)]
+    pub fn has_files(&mut self, have_come: bool) {
+        self.state |= u32::from(have_come) * state::FILE;
+    }
+    /// The kernel has kept the open file for more steps, and the call ends all the same.
+    #[inline(always)]
+    pub fn has_kept_file(&mut self) {
+        self.state |= state::FILE;
     }
     /// The call has moved so many bytes and needs more, for which it may have to wait. Behind a lane this try is over if it can't,
     /// see `again`. Then it leaves the next one all that the thread has kept for the call.
@@ -395,14 +410,18 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         Err(StopOf::Refused(RefusalOf::Needs)) => {
             // The thread has kept the open file for that.
             let asked = state / state::ONE_NEED;
-            let state = (state | step::AGAIN | state::FILE) + state::ONE_NEED;
-            Next::new(state, disk::errno_of_bringing(asked))
+            let state = state | step::AGAIN | state::FILE;
+            match Lack::of(reply) {
+                Lack::File => Next::new(state, AGAIN),
+                Lack::Part(part) => Next::new(state, homes::errno_of_waiting(part)),
+                Lack::Disk => Next::new(state + state::ONE_NEED, disk::errno_of_bringing(asked)),
+            }
         }
     }
 }
 /// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or the
-/// page would do the part again.
-fn ends_here(state: u32) -> bool {
+/// page would do the part again. `state` can also be what a try says about itself, see [`Tries::how`].
+pub fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.

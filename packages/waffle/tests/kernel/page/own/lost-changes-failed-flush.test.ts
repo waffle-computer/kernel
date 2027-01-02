@@ -10,7 +10,7 @@ import { FileState } from "../../../../kernel/tables/store.ts"
 import { isDirty } from "../../../../kernel/tables/disk.ts"
 import { chooseForFile } from "../../scene.ts"
 import { mountedDisk } from "../disk/quiet-worker.ts"
-import { NAME, type Page, type PlayedStorage, Site } from "./played-pages.ts"
+import { NAME, type Page, type PlayedStorage, setFileTime, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -29,7 +29,7 @@ const CASES = ENDS.flatMap((end) => Object.values(Unflushed).map((kept) => ({ ..
 
 /** A page with something saved at `SAVED_AT`. */
 async function opened(): Promise<{ site: Site; file: FailingFile; page: Page }> {
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT!)
   const [site, file] = [new Site(), new FailingFile()]
   return { site, file, page: await site.open({ file }) }
 }

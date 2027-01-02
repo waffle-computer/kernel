@@ -1,6 +1,6 @@
 /** Locks of the C library between processes. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
 const NOT_IN_LIBRARY = { new: "the C library answers EINVAL to pthread_mutexattr_setrobust" }
 
@@ -21,6 +21,9 @@ const cases: readonly Case[] = [
       "no more: ok",
       "status 0",
     ),
+    fails: {
+      new: "both processes give their threads the same number, and the lock knows its owner by that",
+    },
   },
   {
     name: "locks: two semaphores",
@@ -69,4 +72,4 @@ const cases: readonly Case[] = [
     fails: NOT_IN_LIBRARY,
   },
 ]
-export default cases.map(notYet)
+export default cases.map(mapsFiles)

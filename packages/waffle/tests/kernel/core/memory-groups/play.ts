@@ -176,6 +176,8 @@ export class Play {
   begin(slot: number): boolean {
     if (!this.books.lives.has(slot)) this.start(slot)
     const [calls, caller] = this.workers.by(slot)
+    // Its program has begun, so the memory isn't lent by its parent.
+    calls.prepare_exec(caller)
     const memory = this.workers.giveMemory(slot, MEMORY_PAGES)
     if (memory < 0) return false
     this.equal("somebody else is in the memory", this.books.groups.has(memory), false)

@@ -2,6 +2,7 @@
 import { BRIDGE_SECTION } from "../../../kernel/abi/module-shape.ts"
 import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
 import { CORE_FILE, type LANES_FILE } from "../../../kernel/core/source.ts"
+import type { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 
 const CURRENT = new URL(`../../../kernel/core/${CORE_FILE}`, import.meta.url)
@@ -22,7 +23,7 @@ function signed(value: number): number[] {
 
 /** Its tables and imports are the same, and only its build is another one. */
 export async function kernelOfAnotherBuild(
-  file: typeof CORE_FILE | typeof LANES_FILE = CORE_FILE,
+  file: typeof CORE_FILE | typeof LANES_FILE | typeof EXCHANGE_FILE = CORE_FILE,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const module = await Bun.file(new URL(file, CURRENT)).bytes()
   const at = Buffer.from(module.buffer).lastIndexOf(KERNEL_BUILD)

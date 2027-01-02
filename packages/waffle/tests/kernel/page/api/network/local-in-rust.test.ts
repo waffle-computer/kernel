@@ -5,12 +5,14 @@ import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { LocalListeners } from "../../../../../kernel/page/api/network/local.ts"
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
 import { SocketFileInRust } from "../../../../../kernel/page/own/network/socket-file-in-rust.ts"
+import { ListenerFiles } from "../../../../../kernel/page/own/network/service/files.ts"
 import type { RuntimeLocalListener } from "../../../../../kernel/page/types/network.ts"
 import { type Connection, Outside } from "../../../../../kernel/sockets/outside.ts"
 import { NetErrno } from "../../../../../kernel/tables/sockets.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { beforeUnlink } from "../../after-look.ts"
 import { machineOf } from "../life/machine.ts"
+import { Descriptors } from "../../own/network/listener-world.ts"
 
 await chooseForFile(afterAll)
 const FOLDER = "/tmp"
@@ -30,7 +32,17 @@ async function world() {
   const directories = new Directories(files)
   const outside = await Outside.start(kernel, { core })
   ends.push(() => outside.stop())
-  const local = new LocalListeners(outside, files, () => Promise.resolve(directories))
+  const local = new LocalListeners(outside, files, () => Promise.resolve(directories), {
+    // Only the socket's own file is looked at here.
+    filesFor: (user) =>
+      new ListenerFiles(
+        new Descriptors(),
+        () => Promise.reject(new Error("no pixels")),
+        user,
+        new AbortController().signal,
+      ),
+    graphics: { isEligible: () => false },
+  })
   const directory = await directories.hold(FOLDER)
   const listen = (credentials = ROOT): Promise<RuntimeLocalListener> =>
     local.listen({ directory, name: "service", credentials })

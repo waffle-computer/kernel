@@ -1,3 +1,4 @@
+import type { FromDisk as BufferNews } from "../shared-memory/delivery/disk.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
 import { TookTooLong, within } from "../page/start-limit.ts"
@@ -33,7 +34,8 @@ export class DiskLink {
     // Nobody may be waiting when it ends.
     this.ended.promise.catch(() => undefined)
     this.worker = starter.startDisk()
-    this.worker.onmessage = ({ data }: MessageEvent<FromDisk>) => {
+    this.worker.onmessage = ({ data }: MessageEvent<FromDisk | BufferNews>) => {
+      if ("bufferNews" in data) return
       if (data.news === DiskNews.HERE) void this.watch(life)
       else this.hear(data)
     }

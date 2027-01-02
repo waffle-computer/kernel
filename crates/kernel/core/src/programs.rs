@@ -155,6 +155,7 @@ impl Small for Brought {
 #[unsafe(no_mangle)]
 pub extern "C" fn read_program(caller: u32, handle: i32, position: f64, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
+    crate::mappings::access::begin_step(me.area());
     read(&mut outside, me, handle, position, bytes).into()
 }
 #[inline(always)]

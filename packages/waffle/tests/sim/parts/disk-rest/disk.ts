@@ -24,6 +24,8 @@ class GivenUp {
   constructor(readonly listen: Asks) {}
   save(): void {}
   answer(): void {}
+  /** It is only for the bytes of mapped files in the next save, and nothing is saved here. */
+  leftAnew(): void {}
 }
 /** What the page hears, see `DiskJob.onUnsaved`. */
 export interface Told {

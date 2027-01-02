@@ -1,5 +1,6 @@
 /* Memory with a name: `shm_open`. */
 #define _GNU_SOURCE
+#define WAFFLE_SHARED_MAPPINGS
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

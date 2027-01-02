@@ -217,8 +217,11 @@ export class ProgramInRust {
     const at = (which: number): number => words[from + which]! >>> 0
     return [at(Shown.TAIL), at(Shown.FIRST), at(Shown.FIRST_BYTES), at(Shown.REST)]
   }
-  /** One step of a write that has put `sent` of its bytes in already. Whoever makes it says with `endWrite` that it is over. */
-  write(fd: number, bytes: Uint8Array, sent: number): number {
+  /**
+   * One step of a write that has put `sent` of its bytes in already. Whoever makes it says with `endWrite` that it is over.
+   * `returned` hears when a block has come to nothing and is free again, before the same bytes go over the stage.
+   */
+  write(fd: number, bytes: Uint8Array, sent: number, returned?: () => void): number {
     const { core, calls, caller } = this
     const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
     const left = bytes.subarray(sent, sent + core.stage.length)
@@ -229,7 +232,7 @@ export class ProgramInRust {
     const how = sent > 0 ? length | Step.LATER : length
     this.hasWaited = false
     if (wanted > left.length) {
-      const gone = this.throughBlock(fd, bytes.subarray(sent), how)
+      const gone = this.throughBlock(fd, bytes.subarray(sent), how, returned)
       if (gone !== 0) return gone
     }
     return this.step(this.hasWaited ? how | Step.AGAIN : how, (now) => {
@@ -238,7 +241,7 @@ export class ProgramInRust {
     })
   }
   /** The same through a block, when the pipe is empty or will be after a wait. 0 when that is not so, and then nothing went. */
-  private throughBlock(fd: number, bytes: Uint8Array, how: number): number {
+  private throughBlock(fd: number, bytes: Uint8Array, how: number, returned?: () => void): number {
     const { calls, caller, kernel } = this
     const room = this.step(how, (now) => calls.take_block(caller, fd, bytes.length, now, 0))
     if (room <= 0) return room
@@ -246,6 +249,7 @@ export class ProgramInRust {
     new Uint8Array(kernel.words.buffer, place, room).set(bytes.subarray(0, room))
     const gone = this.onceFree(() => calls.finish_write(caller, fd, block, room, Step.AGAIN))
     if (gone > 0) return room
+    returned?.()
     if (!this.hasWaited && (how & Step.LATER) === 0) this.core.releaseFiles(this.slot)
     return 0
   }

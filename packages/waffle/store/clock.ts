@@ -25,6 +25,15 @@ const LOOK_MS = 10
 const DATE_STEP_MS = 1
 const DATE_ERROR_MS = 1
 
+/**
+ * At a comparison another Worker's wall clock can trail Date by DATE_ERROR_MS. Between comparisons Date can gain
+ * a whole tick from rounding. Leave one more tick for finer clock rounding and the nanoseconds the store adds to
+ * order changes in one millisecond. A clock adjustment or a pause between samples can exceed any such allowance.
+ */
+export const FILE_LAG_MS = DATE_ERROR_MS + 2 * DATE_STEP_MS
+/** Whole milliseconds since 1970, on the same coarse clock for every writer. */
+export const fileNow = (): number => Date.now() - FILE_LAG_MS
+
 /** What is nearest to `value` and possible. */
 const within = (value: number, least: number, most: number): number =>
   Math.min(Math.max(value, least), most)

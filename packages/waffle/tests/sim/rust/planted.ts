@@ -15,13 +15,15 @@ import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { forkSignalFaults } from "./fork-signal-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
+import { NAMES_MOST } from "./limits.ts"
 import { maskFaults } from "./mask-faults.ts"
+import { nameFaults } from "./name-faults.ts"
 import { openFileFaults } from "./open-file-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
-const { BRIDGE, BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
+const { BRIDGE, BURIAL, HELD, LOCK, NAMES, NEEDS, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 
@@ -32,6 +34,12 @@ export const RUST_CHANGES: readonly Mutant[] = [
     file: LOCK,
     find: "const SPINS: u32 = 200;\n",
     replace: "const SPINS: u32 = 3;\n",
+  },
+  {
+    name: "few-tries-for-names",
+    file: NEEDS,
+    find: "    const MOST_NAMES: u32 = 4096;\n",
+    replace: `    const MOST_NAMES: u32 = ${NAMES_MOST};\n`,
   },
   // A program hears `EIO` of a call that the core can't make, and of a disk that fails too. With a trap the disk suites know which.
   {
@@ -143,8 +151,8 @@ const lives = [
     "broken-call-keeps-the-lock",
     FREE,
     LOCK,
-    "        tell_disk();\n        unlock();\n",
-    "        tell_disk();\n",
+    "        return held.finish();\n",
+    "        core::mem::forget(held);\n",
   ),
   fault(
     "broken-call-left-half-done",
@@ -243,7 +251,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked, gone);\n",
+    "        recovery::recover(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
@@ -347,6 +355,7 @@ export const RustFaults = {
   FORK_SIGNALS: forkSignalFaults,
   FAMILIES: familyFaults,
   DISK: diskFaults,
+  MANY_NAMES: nameFaults,
   DISK_REST: diskRestFaults,
 } as const
 /** Each of them once. */

@@ -1,13 +1,13 @@
 /* Seals: what nobody can do to a memory file any more, whoever has it. */
 #define _GNU_SOURCE
+#define WAFFLE_SHARED_MAPPINGS
 #include <fcntl.h>
-#include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
 
 #include "other.h"
-/* `<pthread.h>` is here only so that it gets a memory that others can map, and `fork(` because the runner looks for it. */
+/* The runner looks for `fork(` in this file. */
 #define SELF "/tests/shared-memory/seals"
 #define BYTES 100
 

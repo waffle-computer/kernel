@@ -38,7 +38,10 @@ fn test_memfd_and_seals() -> libc::c_int {
             libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
         );
         assert!(fd >= 0);
-        assert_eq!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        assert_eq!(
+            libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC,
+            libc::FD_CLOEXEC
+        );
         assert_eq!(libc::fcntl(fd, libc::F_GET_SEALS), 0);
         assert_eq!(
             libc::write(fd, MEMFD_DATA.as_ptr().cast(), MEMFD_DATA.len()),
@@ -162,7 +165,10 @@ fn test_scm_rights_and_truncation(sv: [libc::c_int; 2], memfd: libc::c_int) {
         );
         for fd in got_fds {
             assert!(fd >= 0);
-            assert_eq!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+            assert_eq!(
+                libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC,
+                libc::FD_CLOEXEC
+            );
         }
 
         let mut mbuf = [0u8; MEMFD_DATA.len()];
@@ -177,7 +183,10 @@ fn test_scm_rights_and_truncation(sv: [libc::c_int; 2], memfd: libc::c_int) {
             libc::fcntl(got_fds[0], libc::F_GET_SEALS),
             libc::F_SEAL_SHRINK | final_seals,
         );
-        assert_eq!(libc::fcntl(got_fds[0], libc::F_ADD_SEALS, libc::F_SEAL_FUTURE_WRITE), -1);
+        assert_eq!(
+            libc::fcntl(got_fds[0], libc::F_ADD_SEALS, libc::F_SEAL_FUTURE_WRITE),
+            -1
+        );
         assert_eq!(errno(), libc::EPERM);
         assert_eq!(libc::close(got_fds[0]), 0);
 

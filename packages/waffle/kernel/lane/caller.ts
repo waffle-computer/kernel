@@ -86,6 +86,7 @@ type Place = (moved: number, done: number) => void
 
 /** Something that the kernel writes for the program. */
 interface Result {
+  readonly argument: number
   readonly ptr: number
   readonly at: number
   readonly bytes: number
@@ -199,6 +200,8 @@ export class Caller implements LaneCalls, Cut {
     const flags = this.run()
     this.window.set(kept)
     this.top = top
+    // The last call of a handler leaves its own here. The program has them already, and their places hold other bytes now.
+    this.results.length = 0
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
@@ -277,7 +280,16 @@ export class Caller implements LaneCalls, Cut {
     if (at === 0) return false
     this.guest.copyTo(this.window, at, ptr, bytes)
     this.put(i, at)
-    if (writes) this.results.push({ ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    if (writes)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    return true
+  }
+  /** A place for a number that the program doesn't want to know. Nothing of it is copied back. */
+  private passPlace(i: number, size: number): boolean {
+    const at = this.room(size)
+    if (at === 0) return false
+    this.put(i, at)
+    this.results.push({ argument: i, ptr: 0, at, bytes: 0, ifRight: true, filled: 0, size: 1 })
     return true
   }
   private passPartial({ at: i, bytes: size, filled }: Part, args: Args): void {
@@ -295,7 +307,7 @@ export class Caller implements LaneCalls, Cut {
     this.put(i, at)
     this.put(i + 1, offered)
     const place = this.words[L.Args + filled * WORDS_PER_ARGUMENT]!
-    this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size })
+    this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size })
   }
   /** The length is read once. What the kernel finds in the window is how much of the program's memory it may fill. */
   private passSized(i: number, ptr: number, lengthAt: number): void {
@@ -320,8 +332,9 @@ export class Caller implements LaneCalls, Cut {
     this.view.setUint32(place, bytes, true)
     this.put(i, at)
     this.put(i + 1, place)
-    if (isHeld) this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size: 1 })
-    const length = { ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
+    if (isHeld)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size: 1 })
+    const length = { argument: i + 1, ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
     this.results.push({ ...length, filled: 0, size: 1 })
   }
   private readonly finish = (result: number): void => {
@@ -330,6 +343,10 @@ export class Caller implements LaneCalls, Cut {
       const used = filled === 0 ? bytes : this.view.getUint32(filled, true) * size
       this.guest.bytes.set(this.window.subarray(at, at + Math.min(bytes, used)), ptr)
     }
+  }
+  written(argument: number): number {
+    const result = this.results.find((one) => one.argument === argument)
+    return result ? this.view.getUint32(result.at, true) : 0
   }
   call(name: string, ...args: Args): number {
     const index = this.places.get(name)
@@ -372,6 +389,7 @@ export class Caller implements LaneCalls, Cut {
         return true
       case Kind.Fixed:
         if (value !== 0) return this.pass(i, value as number, size, true)
+        if (part.hasPlace) return this.passPlace(i, size)
         this.put(i, 0)
         return true
       case Kind.Input:
