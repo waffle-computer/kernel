@@ -5,12 +5,19 @@ import { programTask } from "../processes.ts"
 import { Program } from "./program.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
-import { Absent, Head, InodeField as I } from "../../../kernel/tables/store.ts"
+import {
+  Absent,
+  Head,
+  InodeField as I,
+  LAST_FILE,
+  PERMISSIONS,
+} from "../../../kernel/tables/store.ts"
 import { checkDisk } from "../audit/disk.ts"
 import { check } from "../audit/store.ts"
 import { chooseForFile } from "../scene.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { beside, mounted, type Mounted } from "../../store/mounted.ts"
+import { LAST, numberedLog } from "../../store/numbered-log.ts"
 import { Programs } from "../../store/programs.ts"
 
 await chooseForFile(afterAll)
@@ -228,6 +235,47 @@ for (const removed of [58, 59])
     expect(store.stat("/a/0", true, newStat())).toBe(-Errno.NOENT)
     expect(store.stat("/b/1", true, newStat())).toBe(0)
     calls.check()
+  })
+
+for (const [when, sameMount] of [
+  ["on this mount", true],
+  ["on the previous mount", false],
+] as const)
+  test(`a lookup that needs a save hears ENOSPC after the last commit ${when}`, () => {
+    const file = numberedLog(LAST - (sameMount ? 2 : 1))
+    const seed = mounted(file, { ...FEW, inodes: 256 }).store
+    folder(seed, "/large", 100)
+    seed.w[Head.NEXT_FILE] = LAST_FILE
+    create(seed, "/large/last")
+    expect(seed.sync()).toBe(0)
+
+    const calls = new Calls(mounted(file, FEW))
+    const { store, disk } = calls.volume
+    if (sameMount) {
+      expect(store.chmod("/", 0o700)).toBe(0)
+      expect(store.sync()).toBe(0)
+    }
+    expect(disk.log.group).toBe(LAST)
+    // Row zero, the root and /large leave 61 rows. Only a save can free one of them.
+    for (let i = 0; i < FEW.inodes - 3; i++) expect(store.chmod(`/large/${i}`, 0o600)).toBe(0)
+    expect(calls.tables.size).toBe(1)
+    const stat = newStat()
+    expect(store.stat("/large/last", true, stat)).toBe(-Errno.NOSPC)
+    expect(disk.isRefusing).toBe(true)
+    expect(disk.isGathering).toBe(false)
+    expect(store.sync()).toBe(-Errno.NOSPC)
+    expect(store.stat("/large/0", true, stat)).toBe(0)
+    expect(stat.mode & PERMISSIONS).toBe(0o600)
+    calls.check()
+
+    const after = mounted(
+      file.crashed(() => false),
+      FEW,
+    ).store
+    expect(after.stat("/large/last", true, stat)).toBe(0)
+    expect(stat.ino).toBe(LAST_FILE)
+    expect(after.stat("/large/0", true, stat)).toBe(0)
+    expect(stat.mode & PERMISSIONS).toBe(0o644)
   })
 
 test("a deep rename can free the rows held by unsaved files", () => {

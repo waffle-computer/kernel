@@ -359,6 +359,8 @@ export class SharedDisk {
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
     if (!this.isProven || !this.isOurs || !this.hasTakenOver || this.lacksSegments) return true
+    // Even this mount may have used the last number. Let the save refuse before taking any changes.
+    if (!this.log.hasNumber) return true
     return this.gatheredBlocks > GATHERED_BLOCKS || this.hasManyRecords
   }
   private get hasManyRecords(): boolean {
