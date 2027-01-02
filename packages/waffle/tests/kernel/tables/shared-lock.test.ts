@@ -68,7 +68,7 @@ function parkImmediately(page: SharedLock, words: Int32Array) {
   return spyOn(page, "nextLook").mockImplementation(() => nextLook(words, -Infinity, false))
 }
 
-test("two page calls share one look per timeout while a Worker keeps the lock", async () => {
+test("two page calls share one wait and each retries once per wake or timeout", async () => {
   const { page, words } = twoLocks()
   page.mayPark = false
   const worker = new Worker(new URL("hold-lock.ts", import.meta.url))
@@ -80,28 +80,29 @@ test("two page calls share one look per timeout while a Worker keeps the lock", 
     await held.promise
     using waits = spyOn(Atomics, "waitAsync")
     using slow = parkImmediately(page, words)
-    let attempts = 0
-    const take = (): true => {
-      attempts++
+    const attempts = [0, 0]
+    const take = (caller: number) => (): true => {
+      attempts[caller]!++
       if (!page.tryTake()) throw new LockTaken()
       page.drop()
       return true
     }
-    const both = Promise.all([page.whenFree(take), page.whenFree(take)])
+    const both = Promise.all(attempts.map((_, i) => page.whenFree(take(i))))
     expect(slow).toHaveBeenCalledTimes(2)
     // A wake from a previous release arrives while the lock is taken again.
     const woken = Atomics.notify(words, Head.LOCK, 1)
     await Bun.sleep(HOLD_MS)
-    const retries = attempts - 2
+    const retries = attempts.map((count) => count - 1)
     const parks = waits.mock.calls.length
     const expired = waits.mock.results.filter(
       (r) => r.type === "return" && r.value.async && Bun.peek(r.value.value) === "timed-out",
     )
     worker.postMessage(null)
     expect(await both).toEqual([true, true])
-    // One retry per timeout or incoming wake. One park is still pending.
-    expect(retries).toBe(woken + expired.length)
-    expect(parks).toBe(retries + 1)
+    // Only one wait is still pending. Both callers had a chance to notice cancellation.
+    const events = woken + expired.length
+    expect(retries).toEqual([events, events])
+    expect(parks).toBe(events + 1)
   } finally {
     worker.terminate()
   }
