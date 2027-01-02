@@ -35,6 +35,7 @@ import {
 } from "node:fs"
 import { constants as system } from "node:os"
 import * as errnos from "../../../core/control/errno.ts"
+import { TIME_NOW } from "../../../store/time.ts"
 
 /** Names a file and opens nothing: neither its contents nor a device or the other end of a FIFO. Node has no name for it. */
 const O_PATH = 0o10000000
@@ -134,7 +135,7 @@ export interface Computer {
   setMode(file: number, mode: number): number
   /** The bits that are taken from the mode of all that this process makes. */
   mask(): number
-  /** Dates in nanoseconds. The computer gets them as seconds in a double, which is exact to a quarter of a microsecond. */
+  /** Nanoseconds or `TIME_NOW` for each date independently. */
   setTimes(file: number, atimeNs: bigint, mtimeNs: bigint): number
   mkdir(directory: number, name: string, mode: number): number
   rmdir(directory: number, name: string): number
@@ -197,8 +198,15 @@ function closed(file: number): number {
   return result === 0 || LOST.has(result) ? result : -errnos.EIO
 }
 const NS_PER_SECOND = 1e9
-/** As text, because both hosts take a number below zero for the present time. */
-const secondsOf = (ns: bigint): string => String(Number(ns) / NS_PER_SECOND)
+/**
+ * Let Linux stamp the file on the same clock as creation. Converting even its own ctime to double seconds can reverse two changes
+ * in one tick. Bun passes a negative number as UTIME_NOW. Node 26 substitutes Date.now() for that, but passes the numeric string
+ * through to libuv, where infinity is UV_FS_UTIME_NOW. Node rejects a numeric infinity.
+ */
+const HOST_NOW = process.versions.bun ? -1 : String(Infinity)
+/** Keep explicit dates as text so that a date before 1970 stays negative. */
+const secondsOf = (ns: bigint): string | number =>
+  ns === TIME_NOW ? HOST_NOW : String(Number(ns) / NS_PER_SECOND)
 const opened = (path: string | Buffer, flags: number): number => tried(() => openSync(path, flags))
 const systemAt = (path: string): bigint | number =>
   tried(() => statfsSync(path, { bigint: true }).type)
