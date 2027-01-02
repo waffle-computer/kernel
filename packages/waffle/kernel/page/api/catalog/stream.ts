@@ -24,8 +24,16 @@ export interface Compiler {
   share(program: Compiled): void
 }
 
-/** The verified module itself cannot run. The next exec would get the same refusal. */
-export class Refused extends NotRunnable {}
+/** Only the kernel can say for certain that the verified program itself is at fault. */
+export class Refused extends NotRunnable {
+  constructor(
+    path: string,
+    message: string,
+    readonly permanent: boolean,
+  ) {
+    super(path, message)
+  }
+}
 export async function compileFrom(
   compiler: Compiler,
   load: Load,
@@ -50,8 +58,9 @@ function resultOf(result: Compiled | StreamFailure, path: string): Compiled {
   switch (failure) {
     case Failure.INVALID:
       throw new NotRunnable(path, message)
+    case Failure.ENGINE:
     case Failure.REFUSED:
-      throw new Refused(path, message)
+      throw new Refused(path, message, failure === Failure.REFUSED)
     case Failure.RANGE:
       throw new RangeError(message)
     case Failure.TYPE:

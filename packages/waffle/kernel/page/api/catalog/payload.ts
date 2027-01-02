@@ -58,10 +58,10 @@ export class Payload {
   /** Only while a buffered load is filling the first file. */
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
+  private refusedModule: Refused | undefined
   private isLoaded = false
   private readonly readers = new Readers()
   private streamed: { contents: Contents; receipt: PreparedReceipt; compiler: Compiler } | undefined
-  isCompiled = false
   /** Its last preload was refused, although its bytes may be there. */
   private isRefused = false
   private readonly closing = new AbortController()
@@ -104,25 +104,32 @@ export class Payload {
     this.streamed = { contents, receipt: prepared, compiler }
     this.answerFor(contents)
   }
-  /** Loads the program for all of its files. All who want it share this, and after a failure the next one tries again. */
+  /** Loads the program for all of its files. Starts share one attempt and remember only a refusal of the module itself. */
   load(): Promise<void> {
     if (this.closing.signal.aborted) return Promise.reject(uninstalled())
+    if (this.refusedModule) return Promise.reject(this.refusedModule)
     if (this.loading) return this.loading
     const loading = this.run()
     this.loading = loading
     loading.catch((error: unknown) => {
-      if (!(error instanceof Refused)) this.loading = undefined
+      this.loading = undefined
+      if (error instanceof Refused && error.permanent) this.refusedModule = error
     })
     return loading
   }
-  /** The same for somebody who wants to run it under its own name. */
-  async preload(): Promise<void> {
+  /** What still needs compiling, by image number or file path. */
+  async preload(): Promise<string | number | undefined> {
+    this.refusedModule = undefined
     await this.load()
     const [path] = this.plan.paths
-    const { places } = await this.parts
+    const { places, image } = await this.parts
     if (!(await places.isOurs(path))) throw replaced(path)
     if (this.isRefused) this.tell({ kind: ProgramLoadKind.LOADED })
     this.isRefused = false
+    // The file loader only opens files with bytes. Image files hold a digest instead.
+    const own = image.find(this.known.source)
+    if (own !== NONE) return own
+    return this.streamed ? undefined : path
   }
   /** It could not run, whatever its own bytes are. The next preload tries again. */
   refuse(error: Error): void {
@@ -239,7 +246,6 @@ export class Payload {
       compiler.share({ ...compiled, id })
       if (id >= image.entries.length) image.vouched.compiled(id)
     }
-    this.isCompiled = true
     await this.give(contents, undefined)
   }
   private async put(
@@ -338,7 +344,7 @@ export class Payload {
     this.forget.set(contents, this.supplies.add(source, this.bring, size !== UNKNOWN_SIZE))
   }
   /**
-   * A failed download is a read error. Only a permanent refusal of verified code returns ENOEXEC.
+   * A failed download is a read error. Only a refusal of verified code returns ENOEXEC.
    * A shell may then try to read the same file as a script.
    */
   private readonly bring = async (source: Int32Array, signal: AbortSignal): Promise<Uint8Array> => {
@@ -375,7 +381,7 @@ export class Payload {
     if (present) return present
     const bytes = await this.reload(source, signal)
     signal.throwIfAborted()
-    if (this.isCompiled) return bytes
+    if (this.isLoaded) return bytes
     const { contents, receipt } = this.streamed!
     const parts = await this.parts
     const [path] = this.plan.paths

@@ -12,6 +12,7 @@ import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { copiesCases } from "./catalog/copies-cases.ts"
+import { imagePreloadCases } from "./catalog/image-preload-cases.ts"
 import { lostCopiesCases } from "./catalog/lost-copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
 import { rememberedCases } from "./catalog/remembered-cases.ts"
@@ -66,6 +67,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
     rememberedCases,
     streamingCases,
     streamFailureCases,
+    imagePreloadCases,
   ),
   commands: commandCases,
   files: filesCases,

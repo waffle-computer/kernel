@@ -14,10 +14,17 @@ const RETIRED = new Set([
   "poll",
 ])
 
+// Track the kernel's own refusals without changing the CompileError callers receive.
+const retiredImports = new WeakSet<WebAssembly.CompileError>()
+export const isRetiredImport = (error: unknown): boolean =>
+  error instanceof WebAssembly.CompileError && retiredImports.has(error)
+
 /** Throws for a retired call. Every refusal gets its text from here. */
 export function checkImport(module: string, name: string): void {
-  if (module === WasmImportModule.RuntimeProc && RETIRED.has(name))
-    throw new WebAssembly.CompileError(`unsupported import ${module}.${name}`)
+  if (module !== WasmImportModule.RuntimeProc || !RETIRED.has(name)) return
+  const error = new WebAssembly.CompileError(`unsupported import ${module}.${name}`)
+  retiredImports.add(error)
+  throw error
 }
 
 /** The function imports in the program's own order, shared by both ends of a lane. */
