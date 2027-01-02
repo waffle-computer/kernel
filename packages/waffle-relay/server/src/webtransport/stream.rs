@@ -11,11 +11,12 @@
 //! - **End.** A graceful end needs both logical FINs and every byte credited; the relay then
 //!   finishes its send direction (the transport FIN) and waits up to [`DRAIN`] for the client's
 //!   transport FIN and its acknowledgement of everything sent. The client's transport FIN before its
-//!   logical FIN, inside a frame, or while relay data is still uncredited is a protocol error. A
-//!   RESET_STREAM or STOP_SENDING from the client is carrier loss, observed whether or not the
-//!   relay has output to send, and during the transport drain without waiting for the other
-//!   direction. A transport drain that expires stops the client's direction with
-//!   code 3 and is logged as `drain-expired`, like the logical drain.
+//!   logical FIN or inside a frame is a protocol error. A transport drain that expires stops the
+//!   client's direction with code 3 and is logged as `drain-expired`, like the logical drain.
+//! - **Carrier loss.** The client has left when it resets its direction, finishes it while relay data
+//!   is still uncredited, or sends STOP_SENDING, whether or not the relay has output to send. A
+//!   STOP_SENDING can overtake the client's last bytes, so the stream core still reads those. During
+//!   the transport drain nothing is left to read, and any of them ends it at once.
 //! - **Target reset.** QUIC drops what has not arrived when a stream is reset, so the end of a target
 //!   that reset travels behind the data: the relay finishes its send direction without a FIN frame,
 //!   then reads the client's direction to its end and drops what arrives. Only if that takes longer
@@ -49,7 +50,7 @@ use web_transport_quinn::{RecvStream, SendStream};
 
 use crate::admission::StreamAdmission;
 use crate::error::TcpErrorCode;
-use crate::log::{Carrier as LogCarrier, Event, Logger};
+use crate::log::{Carrier as LogCarrier, Logger};
 use crate::policy;
 use crate::protocol::{self, DRAIN, MAX_DATA_BYTES, OpenHeader};
 use crate::server::Relay;
@@ -370,13 +371,15 @@ impl Carrier for Wt {
 }
 
 impl Wt {
-    /// The client's transport FIN, valid only after its logical FIN, at a frame boundary, with every
-    /// byte the relay sent credited back: credit cannot arrive after it.
+    /// The client's transport FIN, valid only after its logical FIN, at a frame boundary. Credit
+    /// cannot arrive after it, so a client that still owes some has left.
     fn input_end(&mut self, inbox: &Inbox) -> Result<(), End> {
         let state = &inbox.state;
-        let settled = state.remote_fin && state.handed == state.credit_applied;
-        if !settled || !self.decoder.at_boundary() {
+        if !state.remote_fin || !self.decoder.at_boundary() {
             return Err(PROTOCOL);
+        }
+        if state.handed != state.credit_applied {
+            return Err(End::Lost);
         }
         self.input_ended = true;
         Ok(())
@@ -488,8 +491,9 @@ pub async fn serve(
         }
         Outcome::Ended(end) => {
             let end = wt.finish(end).await;
-            let event = record.event(Some(end.reason()), Wt::reset_code(end));
-            logger.emit(Event::Close(event));
+            let Carried { wt, record } = carried;
+            drop(wt);
+            record.close(end, Wt::reset_code(end), relay, logger);
         }
     }
 }
@@ -610,8 +614,8 @@ mod tests {
         use serde_json::json;
         use std::net::SocketAddr;
         use std::time::UNIX_EPOCH;
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-        use tokio::sync::watch;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+        use tokio::sync::{oneshot, watch};
         use web_transport_quinn::ReadError;
         use web_transport_quinn::ReadToEndError;
 
@@ -1007,6 +1011,43 @@ mod tests {
             opened.fire.send(true).unwrap();
             assert_eq!(opened.send.stopped().await.unwrap(), Some(1));
             opened.closed("target-reset", 1).await;
+        }
+
+        /// A target that sends nothing, and hands over what it has read to the end of its connection.
+        async fn reading_target() -> (SocketAddr, oneshot::Receiver<std::io::Result<Vec<u8>>>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (done, taken) = oneshot::channel();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut contents = Vec::new();
+                let end = socket.read_to_end(&mut contents).await;
+                done.send(end.map(|_| contents)).unwrap();
+            });
+            (address, taken)
+        }
+
+        /// A STOP_SENDING can overtake the client's last bytes. They count up to its FIN frame.
+        #[tokio::test]
+        async fn an_upload_behind_a_stop_reaches_the_target_whole() {
+            let (target, taken) = reading_target().await;
+            let mut opened = opened(target).await;
+            opened.recv.stop(1).unwrap();
+            let upload = [[0, 0, 0, 0, 1, 9].as_slice(), &protocol::FIN_FRAME].concat();
+            opened.send.write_all(&upload).await.unwrap();
+            opened.send.finish().unwrap();
+            assert_eq!(taken.await.unwrap().unwrap(), [9]);
+        }
+
+        #[tokio::test]
+        async fn an_upload_that_ends_without_its_fin_frame_resets_the_target() {
+            let (target, taken) = reading_target().await;
+            let mut opened = opened(target).await;
+            opened.send.write_all(&[0, 0, 0, 0, 1, 9]).await.unwrap();
+            opened.recv.stop(1).unwrap();
+            opened.send.finish().unwrap();
+            let end = taken.await.unwrap().map_err(|error| error.kind());
+            assert_eq!(end, Err(std::io::ErrorKind::ConnectionReset));
         }
 
         /// A STOP_SENDING while the relay drains a graceful close ends the close at once as

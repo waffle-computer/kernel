@@ -626,6 +626,12 @@ async fn an_authenticated_session_outlives_its_own_deadline() {
     assert_eq!(running.relay.webtransport.active_sessions(), 1);
 }
 
+/// Gives up both directions at once, as a client does that breaks off.
+fn abort(send: &mut SendStream, recv: &mut RecvStream) {
+    send.reset(0).unwrap();
+    recv.stop(0).unwrap();
+}
+
 /// Advances the relay's clock without letting virtual timers race real socket I/O.
 async fn advance_clock(duration: Duration) {
     tokio::time::pause();
@@ -643,22 +649,22 @@ async fn an_authenticated_session_closes_after_its_last_stream_stays_closed() {
     let mut running = running_with_idle(limits, idle_ms).await;
     let client = running.client();
     let session = running.session(&client).await;
-    let (_first_send, mut first_recv) = running.opened(&session).await;
+    let (mut first_send, mut first_recv) = running.opened(&session).await;
     let (mut send, mut recv) = running.opened(&session).await;
-    first_recv.stop(0).unwrap();
+    abort(&mut first_send, &mut first_recv);
     running.until_log(|event| event["event"] == "close").await;
 
     let idle = Duration::from_millis(idle_ms.into());
     advance_clock(idle + Duration::from_secs(1)).await;
     round_trip(&mut send, &mut recv, b"one stream remains").await;
-    recv.stop(0).unwrap();
+    abort(&mut send, &mut recv);
     running.until_log(|event| event["event"] == "close").await;
 
     advance_clock(idle / 2).await;
     let (mut send, mut recv) = running.opened(&session).await;
     advance_clock(idle).await;
     round_trip(&mut send, &mut recv, b"reused before expiry").await;
-    recv.stop(0).unwrap();
+    abort(&mut send, &mut recv);
     running.until_log(|event| event["event"] == "close").await;
 
     advance_clock(idle + Duration::from_secs(1)).await;
@@ -693,8 +699,8 @@ async fn check_idle_boundary(
     tokio::pin!(session);
 
     let authenticate = async {
-        let (_send, mut recv) = running.opened(&pair.client).await;
-        recv.stop(0).unwrap();
+        let (mut send, mut recv) = running.opened(&pair.client).await;
+        abort(&mut send, &mut recv);
         until("first stream did not close", || {
             running.relay.admissions.counts().active == 0
         })
@@ -812,8 +818,8 @@ async fn a_datagram_for_another_session_is_discarded() {
 }
 
 /// A client that stops reading a stream's download direction is gone, even when the target is
-/// silent and no idle timeout applies: the target and both admissions are released at once, and
-/// the same session can open again.
+/// silent and no idle timeout applies. Once it also sends nothing for the drain time, the target
+/// and both admissions are released, and the same session can open again.
 #[tokio::test]
 async fn a_stopped_download_ends_the_stream_while_the_target_is_silent() {
     let limits = Limits {
