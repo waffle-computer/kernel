@@ -568,6 +568,7 @@ class Room {
       },
       file_finish: () => {},
       now: () => 0,
+      told: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
       wait_for_lock: () => {

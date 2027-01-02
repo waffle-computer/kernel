@@ -1,4 +1,5 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
+import "./sleep-clock.ts"
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { ENV, run, sh } from "./driver.ts"

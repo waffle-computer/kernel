@@ -9,6 +9,7 @@ import { LogicalAppend } from "../../browser/gpu/transport.ts"
 import { EBUSY, EINVAL, EPIPE } from "../../core/control/errno.ts"
 import type { BLOCK } from "../abi/calls.ts"
 import type { NO_DEADLINE, Seat } from "../abi/placement.ts"
+import type { RustCore } from "../core/core.ts"
 import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
 import type { WorkerKernel as Kernel } from "../worker/task/binding.ts"
@@ -41,7 +42,11 @@ export type AllNoted = WeakMap<Asker, Noted>
 export interface Caller {
   readonly seat: Pick<Seat<Asker>, "proc" | "deadline">
   readonly guest: Guest
-  readonly calls: { readonly kernel: Kernel; tick(proc: Asker): number }
+  readonly calls: {
+    readonly kernel: Kernel
+    readonly core: Pick<RustCore, "toldHere">
+    tick(proc: Asker): number
+  }
   readonly page: Questions
   readonly noted: AllNoted
   readonly BLOCK: typeof BLOCK
@@ -160,6 +165,11 @@ function write(
   }
 }
 
+/** A length of time begins at what programs are told, as in `bridge/src/waits.rs`. One of 0 is over at once. */
+function endAfter(ns: number, core: Caller["calls"]["core"]): number {
+  if (ns < 0) return Infinity
+  return ns === 0 ? performance.now() : core.toldHere() + ns / NS_PER_MS
+}
 export function completions(
   caller: Caller,
   id: number,
@@ -175,8 +185,7 @@ export function completions(
   const connection = reading?.turn ?? find(caller, id)
   if (connection === BLOCK) return BLOCK
   if (typeof connection === "number") return readEnds(caller, connection)
-  if (seat.deadline === NO_DEADLINE)
-    seat.deadline = ns < 0 ? Infinity : performance.now() + ns / NS_PER_MS
+  if (seat.deadline === NO_DEADLINE) seat.deadline = endAfter(ns, calls.core)
   const asleep = calls.kernel.blockUntil(proc.slot)
   const seen = connection.replies.sequence()
   const isTurn = reading?.turn !== undefined || connection.tryRead()

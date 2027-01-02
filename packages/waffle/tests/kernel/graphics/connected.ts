@@ -65,7 +65,7 @@ function connect(kernel: WorkerKernel, slot: number, pid: number) {
   const callerOf = (deadline = NO_DEADLINE): Caller => ({
     seat: { proc: { slot, pid, deadline: Infinity }, deadline },
     guest,
-    calls: { kernel, tick: () => 0 },
+    calls: { kernel, core: { toldHere: () => performance.now() }, tick: () => 0 },
     page,
     noted: new WeakMap(),
     BLOCK,

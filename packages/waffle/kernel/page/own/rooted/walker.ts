@@ -14,7 +14,7 @@ export interface Walker {
   readonly isOwnName: boolean
   /** A slash at the end asks for a directory. */
   readonly hasSlash: boolean
-  /** Root, unless a link on the way can be a program's. Behind that, the page may do what a program may. */
+  /** The folder's starting user, reduced to program permissions behind an untrusted link. */
   readonly user: number
   /** Whether the path goes up again after the name that is missing. */
   readonly goesUp: boolean

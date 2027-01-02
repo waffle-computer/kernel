@@ -420,6 +420,7 @@ export class LaneCore {
         return done
       }),
       now: as(() => performance.now()),
+      told: as(() => core.toldHere()),
       of_shared: as(ofShared),
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),

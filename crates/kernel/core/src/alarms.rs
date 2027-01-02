@@ -3,11 +3,11 @@
 //! One thread sees to it: the one that has set it, and when that one leaves, another. It wakes when the alarm is due and rings it,
 //! so no Worker needs a timer that outlives its program.
 use crate::calls::{Caller, begin};
+use crate::clock;
 use crate::signals::{send, threads_of};
 use abi::layout::{Left, ProcessState};
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, Refusal};
-use ground::host;
 use ground::ids::Slot;
 use ground::lock::{self, Locked};
 use ground::tables::processes::{Process, Signal};
@@ -26,7 +26,7 @@ pub extern "C" fn exchange_alarm(
     every: Milliseconds,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
-    let now = host::moment(&outside);
+    let now = clock::told(&outside);
     lock::with(&mut outside, me.worker, |locked| {
         let (was_left, was_every) = setting(me.process, now);
         me.tell_time(0, was_left);
@@ -61,7 +61,7 @@ fn setting(process: &Process, now: Moment) -> (Milliseconds, Milliseconds) {
 #[unsafe(no_mangle)]
 pub extern "C" fn ring_alarm(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let now = host::moment(&outside);
+    let now = clock::told(&outside);
     lock::with(&mut outside, me.worker, |locked| {
         let due = me.process.alarm_at().get();
         // Another thread may have set it anew meanwhile.

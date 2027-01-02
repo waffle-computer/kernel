@@ -1,6 +1,7 @@
 //! `timerfd`. Nobody watches the clock for a timer. Whoever waits for it looks again when it is due, and the first who comes by then
 //! tells the others. How often its time has come is counted when somebody reads it.
 use crate::calls::{Caller, begin, changed};
+use crate::clock::{self, Look};
 use crate::held::{Step, opened};
 use crate::ready::{Now, Unsaid, is_ready_at};
 use crate::waits::{look_again, look_again_at, wait_if_it_may, wake_for};
@@ -65,9 +66,12 @@ pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period
     };
     with_moment(outside, me, fd, |locked, timer, now| {
         tell(locked, me, timer, now);
+        let is_on_wall = is_moment && timer.names(Clock::Realtime);
+        timer.follow_wall(locked, is_on_wall);
         let due = if !is_moment {
-            now.after(Milliseconds(first))
-        } else if timer.clock().is(Clock::Realtime.number()) {
+            // Programs measure it from what they have read.
+            now.told.after(Milliseconds(first))
+        } else if is_on_wall {
             on_wall
         } else {
             Moment(first)
@@ -98,11 +102,11 @@ fn with_moment(
     mut outside: Outside,
     me: Caller,
     fd: i32,
-    work: impl Fn(Locked, &Timer, Moment) -> Result<(), Errno>,
+    work: impl Fn(Locked, &Timer, Look) -> Result<(), Errno>,
 ) -> Result<(), Refusal> {
     loop {
         let due = timer_of(me, fd)?.due().get();
-        let now = host::moment(&outside);
+        let now = clock::look(&outside);
         let is_done = lock::with(&mut outside, me.worker, |locked| {
             let timer = timer_of(me, fd)?;
             if timer.due().get() != due {
@@ -127,8 +131,9 @@ fn timer_of(me: Caller, fd: i32) -> Result<&'static Timer, Errno> {
 }
 /// Two lengths of time as `f64`: until its time comes, and its period. The first is 0 when it is off, and only then.
 #[inline(always)]
-fn tell(locked: Locked, me: Caller, timer: &Timer, now: Moment) {
+fn tell(locked: Locked, me: Caller, timer: &Timer, now: Look) {
     const LEAST: Milliseconds = Milliseconds(1e-6);
+    let now = time_of(timer, now);
     let (_, next) = count_up(locked, timer, now, Asks::Look);
     let left = match next {
         None => Milliseconds(0.0),
@@ -153,7 +158,7 @@ pub fn read(
     step: Step,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    let now = host::moment(outside);
+    let now = clock::look(outside);
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
@@ -167,7 +172,7 @@ pub fn read(
             return Err(Errno::EINVAL.into());
         }
         let timer = row.timer().get().row();
-        let (count, _) = count_up(locked, timer, now, Asks::Read);
+        let (count, _) = count_up(locked, timer, time_of(timer, now), Asks::Read);
         if count == 0 {
             let seen = wait_if_it_may(locked, me, file, timer.wait())?;
             return Err(look_again_at(me, seen, timer.due().get()));
@@ -187,7 +192,7 @@ pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
     }
     let due = timer.due().get();
     if let Some(due) = due
-        && due <= now.moment()?
+        && due <= time_of(timer, now.look()?)
     {
         me.set(timer.ticks(), ticks.told());
         wake_for(me, timer.wait(), Ready::READ);
@@ -196,6 +201,16 @@ pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
     // Also when there is something to read, because some want to hear only of what comes next.
     is_ready_at(me, due);
     Ok(ticks.count() > 0)
+}
+/// What time it is for what the timer is set to. That can be a moment of the wall clock, which is not put off or brought forward by what
+/// other Workers have told.
+#[inline(always)]
+fn time_of(timer: &Timer, now: Look) -> Moment {
+    if timer.follows_wall() {
+        now.own
+    } else {
+        now.told
+    }
 }
 /// Who counts how often a timer's time has come.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
 use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, returns, returns_quietly, taken, turns,
 };
-use crate::waits::{Handled, Tries, deadline};
+use crate::waits::{Handled, Tries, after};
 use crate::{Here, again, host, no_answer, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
@@ -263,7 +263,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Result<u32, Failure> {
         let Some(time) = milliseconds(time) else {
             return Err(Errno::EINVAL.into());
         };
-        tries = tries.until(deadline(host::now() + time, time));
+        tries = tries.until(after(time));
     }
     let mut sender = (0, 0);
     let taken = tries.until_over(|how| {

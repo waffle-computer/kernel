@@ -138,6 +138,7 @@ export interface Around {
 interface AtOnce {
   version(): number
   file_over(caller: number): void
+  tell(own: number): number
 }
 /** What the core needs of a `SystemImage`. */
 export interface Programs {
@@ -263,6 +264,16 @@ export class RustCore extends HostCalls {
   /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
   protected moment(): number {
     return sharedNow()
+  }
+  /** What programs are told that the time is. It is never before what another Worker has told one earlier, see `clock.rs`. */
+  told(): number {
+    return this.atOnce.tell(sharedNow())
+  }
+  /** The same on `performance.now`. A second reading would count the time between readings against an interrupted sleep. */
+  toldHere(): number {
+    const here = performance.now()
+    const own = toShared(here)
+    return here + (this.atOnce.tell(own) - own)
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
