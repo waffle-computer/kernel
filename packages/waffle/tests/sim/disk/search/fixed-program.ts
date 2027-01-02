@@ -5,6 +5,7 @@ import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { LAST, numberedLog } from "../../../store/numbered-log.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
@@ -40,6 +41,19 @@ import { cutPower, Told } from "./told.ts"
 import { tornMark } from "./torn-mark.ts"
 import { twoTornRecords } from "./torn-records.ts"
 import { youngFirstRecord } from "./young-volume.ts"
+
+/** A sync that promises the removal would lose it on the very next mount. */
+function lastGroup(): void {
+  const file = numberedLog(LAST - 1)
+  const store = storeOn(file)
+  save(store, "/last", 7)
+  if (store.unlink("/last") !== 0) throw new Error("cannot remove the saved file")
+  const errno = store.sync()
+  const next = tabOn(file.crashed(() => false))
+  const value = look(next.store, "/last")
+  if (errno !== -Errno.NOSPC || value !== 7 || next.disk.loss)
+    fails(FixedCheck.SAVED, "a save went past the last log group", `sync ${errno}, /last = ${value}`)
+}
 
 /** The last file's log arrived without its contents. Skipping it must leave the counter exhausted. */
 function lastNumber(): void {
@@ -383,6 +397,7 @@ interface FixedHistory {
   run(referee: Referee): void | Promise<void>
 }
 const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
+  [FixedSearch.LAST_GROUP]: { checks: [FixedCheck.SAVED], run: lastGroup },
   [FixedSearch.LAST_NUMBER]: { checks: [FixedCheck.ROOM], run: lastNumber },
   [FixedSearch.WIPED_COMMIT]: { checks: [FixedCheck.GONE], run: wipedCommit },
   [FixedSearch.UNFLUSHED_COMMIT]: { checks: [FixedCheck.SAVED], run: unflushedCommit },

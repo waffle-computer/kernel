@@ -503,6 +503,7 @@ export class SharedDisk {
    * root record keeps the last commit, both have to say so first: the device may not give one of them again.
    */
   private vouch(): boolean {
+    this.log.requireRoom(this.volume.hasGap ? this.volume.highest : 0)
     if (this.w[Head.MARKED] !== 0) return true
     return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)
   }
@@ -818,9 +819,9 @@ export class SharedDisk {
     this.flushes++
     this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
-    // From now on the kernel answers a sync with nothing to save by itself. So `vouch` has nothing left to do then.
+    // After the last group even a clean sync must come here to hear that the log is full.
     if (this.isOurs && this.clear !== Clear.AFTER_CLAIM && this.root.isConfirmed)
-      Atomics.store(this.w, Head.MARKED, Flag.UP)
+      Atomics.store(this.w, Head.MARKED, this.log.isFull ? Flag.DOWN : Flag.UP)
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()

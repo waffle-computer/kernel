@@ -1,3 +1,4 @@
+import { Errno } from "../../kernel/tables/files.ts"
 import { checksum } from "../log/checksum.ts"
 import { PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
 import { Damaged } from "./damage.ts"
@@ -15,6 +16,9 @@ import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
  * The last word makes sure that a chunk which an earlier, cut-off attempt left behind is never taken for the next one.
  * Each chunk can be checked by itself, so a mount can tell a gap in the middle from the end.
  */
+/** Both chunk headers and root records have one signed word for a group. */
+const LAST_GROUP = 0x7fff_ffff
+const noGroup = (): NotWritten => new NotWritten(Errno.NOSPC, "no log group number left")
 const CHUNK_MAGIC = 0x4b4e_4843
 const Chunk = {
   SUM: 0,
@@ -96,6 +100,8 @@ export class SegmentLog {
   private here: Position
   /** Segments that hold what a mount reads, and the one that comes next. */
   readonly segments: number[]
+  /** A candidate segment can reveal higher numbers than the old log did. */
+  private cannotRestart = false
   /** Where the last group began. */
   private before: LogPlace
   /** See `Search`. */
@@ -140,6 +146,16 @@ export class SegmentLog {
     return this.here.group
   }
 
+  /** A new log needs room for the skip and at least one commit. */
+  get isFull(): boolean {
+    return this.here.group >= LAST_GROUP || this.cannotRestart
+  }
+
+  /** Even a sync without changes must report an exhausted log. */
+  requireRoom(seen = 0): void {
+    if (this.isFull || seen >= LAST_GROUP - NUMBERS_LEFT_OUT) throw noGroup()
+  }
+
   /**
    * The next group can be found after `flushes` flushes, whichever of the last ones are missing. A mount that finds none of
    * the groups before it would not know in which segment to look, and could not tell that something is missing. Only very
@@ -179,17 +195,28 @@ export class SegmentLog {
    */
   startOver(seen: number): void {
     if (this.here.group > seen) return
+    this.requireRoom(seen)
     const segment = this.space.takeSegment()
-    this.segments.push(segment)
-    const { highest, isSure } = numbersIn(this.space.file, this.id, segment)
-    const group = Math.max(seen, highest) + (isSure ? 1 : 2) * NUMBERS_LEFT_OUT
-    const sum = crypto.getRandomValues(new Int32Array(1))[0]!
-    this.here = { segment, at: 0, group, sum, ...UNWRITTEN, written: this.here.written }
-    this.before = this.place
+    try {
+      const { highest, isSure } = numbersIn(this.space.file, this.id, segment)
+      const group = Math.max(seen, highest) + (isSure ? 1 : 2) * NUMBERS_LEFT_OUT
+      if (group >= LAST_GROUP) {
+        this.cannotRestart = true
+        throw noGroup()
+      }
+      const sum = crypto.getRandomValues(new Int32Array(1))[0]!
+      this.segments.push(segment)
+      this.here = { segment, at: 0, group, sum, ...UNWRITTEN, written: this.here.written }
+      this.before = this.place
+    } catch (error) {
+      this.space.freeSegment(segment)
+      throw error
+    }
   }
 
   /** Write one group, for flush number `flush`. Either all of it is there afterwards, or the log is as before and this throws. */
   append(parts: readonly Int32Array[], flush: number): void {
+    this.requireRoom()
     const { here } = this
     const segments = this.segments.length
     const place = this.place
@@ -397,6 +424,7 @@ export class Reader {
   /** The words of the next group, if all of it is there. */
   group(): Int32Array | undefined {
     const { here, chunks, told } = this
+    if (here.group >= LAST_GROUP) return undefined
     if (told && here.group >= told.after && here.group < told.seen) return undefined
     this.chunks = []
     const parts: Int32Array[] = []
