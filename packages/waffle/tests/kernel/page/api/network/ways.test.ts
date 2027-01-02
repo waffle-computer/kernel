@@ -18,6 +18,7 @@ import { inet } from "../../../core/socket-steps.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
+import { endProcess } from "../../../processes.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -73,7 +74,10 @@ function world(): World {
   const ports = (): number[] => listenersOf(worker).map(({ port }) => port)
   return { ...all, open, ports }
 }
-async function asked({ world }: Beside, { slot, argv, calls }: FakeProgram): Promise<string> {
+async function asked(
+  { world }: Beside,
+  { slot, argv, calls }: Pick<FakeProgram, "slot" | "argv" | "calls">,
+): Promise<string> {
   const sockets = new Sockets(world, makeTask(slot, world.kernel.proc(slot, P.Pid)))
   const to = inet(PORT, [203, 0, 113, Number(argv[1])])
   const fd = sockets.open(Domain.INET4)
@@ -150,6 +154,43 @@ test("a program hears why it can't be reached", async () => {
   const connect: NetConnect = () => Promise.reject(new NetConnectError("ECONNREFUSED", "not here"))
   const result = await runtime.run(REACH, ["1", "x"], { networkEgress: { connect } })
   expect(said(result)).toEqual([`errno ${NetErrno.CONNREFUSED}`, STARTED])
+})
+test("an adopted daemon in its own session still uses the boot connector", async () => {
+  const seen: unknown[] = []
+  const init: Behaviour = async ({ calls, argv }) => {
+    const { beside, worker } = all
+    const parent = beside.fork(calls.task)
+    const daemon = beside.fork(parent)
+    beside.world.by.beginSession(daemon)
+    endProcess(worker, parent.slot, 0)
+    const { slot } = daemon
+    seen.push(worker.proc(slot, P.Parent) === calls.task.slot)
+    const child = beside.programIn(slot)
+    for (const fd of [0, 1, 2]) child.close(fd)
+    seen.push(await asked(beside, { slot, argv, calls: child }))
+    endProcess(worker, slot, 0)
+    return 0
+  }
+  const all = makeRuntime({ [REACH]: init })
+  made.push(all)
+  const system = await all.runtime.boot(REACH, {
+    args: ["1", "hello"],
+    networkEgress: new Far("boot").way,
+  })
+  await system.result
+  expect(seen).toEqual([true, "boot HELLO"])
+})
+test("PID 1 gets the same refusal number as a command and returns the gateway", async () => {
+  const { runtime, open } = world()
+  await runtime.network()
+  const before = open()
+  const connect: NetConnect = async () => {
+    throw new NetConnectError("ECONNREFUSED", "not here")
+  }
+  const system = await runtime.boot(REACH, { args: ["1", "x"], networkEgress: { connect } })
+  expect(await new Response(system.console.output).text()).toBe(`errno ${NetErrno.CONNREFUSED}`)
+  await system.result
+  await until(() => open() === before)
 })
 test("a way that throws or answers something else is a reset for the program, and the next connection works", async () => {
   const { runtime } = world()
