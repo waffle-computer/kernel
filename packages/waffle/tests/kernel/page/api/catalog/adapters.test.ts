@@ -15,6 +15,7 @@ import { chooseForFile } from "../../../scene.ts"
 import {
   bytesOf,
   endWorlds,
+  failureOf,
   hearFiles,
   one,
   tell,
@@ -322,4 +323,35 @@ test("a Response returned after the adapter failed has its body cancelled", asyn
   expect(await exit).toMatchObject(REFUSED)
   late.resolve(new Response(new ReadableStream({ cancel: () => cancelled.resolve() })))
   await cancelled.promise
+})
+
+const ALIAS = "/bin/alias"
+const OTHER = "/bin/other"
+test.each([TOOL, ALIAS, OTHER])("an adapter package rolls back a collision at %s", async (path) => {
+  const world = open(ALIAS, OTHER)
+  const { runtime } = world
+  await runtime.filesystem.writeFile(path, "mine")
+  const source = () => WASM
+  const programs = [
+    { path: TOOL, aliases: [ALIAS], source, adapter: "bun", preload: true },
+    { path: OTHER, source },
+  ]
+  let releases = 0
+  const pkg = { name: "tools", programs, dispose: async () => void releases++ }
+  const heard: unknown[] = []
+  const failed = await failureOf(installPrograms(runtime, [pkg], {
+    onLoad: (_, state) => state.kind === "error" && heard.push(state.error),
+  }))
+  expect(failed).toBeInstanceOf(ProgramConflictError)
+  expect(failed).toMatchObject({ path })
+  expect(await runtime.filesystem.readText(path)).toBe("mine")
+  for (const other of [TOOL, ALIAS, OTHER].filter((name) => name !== path))
+    expect(await world.mode(other)).toBeUndefined()
+  expect([runtime.programs.path, releases, world.lanes.asked]).toEqual([[], 1, 0])
+  expect(heard).toEqual([failed])
+  await runtime.filesystem.remove(path)
+  const installed = await installPrograms(runtime, [pkg])
+  expect(await world.print(ALIAS)).toBe(ALIAS)
+  expect(adapterOf(world, ALIAS)).toBe(FIRST)
+  await installed.dispose()
 })
