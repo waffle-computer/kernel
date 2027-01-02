@@ -198,7 +198,12 @@ To move the file, folder or link you selected, pass the version from `stat(from,
 to `rename(from, to, { ifVersion: version, noReplace: true })`. The rename checks both names as it
 makes the change. A different source version gives `ESTALE`, a missing source gives `ENOENT` and
 an occupied destination gives `EEXIST`. The version belongs to one name, even when another name
-points to the same file. A folder moves with its current contents.
+points to the same file. If you repeat a completed move and the old name is still absent, you get
+`ENOENT`. The first move stands.
+
+A directory version covers the directory itself. Adding or removing a name changes its modification
+time and can make a selection stale. Editing an existing child in place leaves the directory version
+alone. The directory moves with the edited file inside.
 
 With `unlink(path, { recursive: true, ifVersion: version })`, the check covers the named entry at the
 start of removal. An absent name still returns `false`. When the directory is nonempty, the call

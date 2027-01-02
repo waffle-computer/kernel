@@ -61,10 +61,32 @@ test("a guarded rename moves a link itself and survives a disk restart", async (
   await write(root, "note", "mine")
   await root.symlink("note", "alias")
   const { version } = await root.stat("alias", { follow: false })
-  await root.rename("alias", "other", { ifVersion: version })
+  const options = { ifVersion: version, noReplace: true }
+  await root.rename("alias", "other", options)
   await root.sync()
   const fresh = await (await afterCrash(file)).filesystem.root("/work")
+  expect(await errnoOf(fresh.rename("alias", "other", options))).toBe(Errno.ENOENT)
   expect(await fresh.readlink("other")).toEqual(bytesOf("note"))
   expect(await read(fresh, "note")).toBe("mine")
   expect(await errnoOf(fresh.stat("alias"))).toBe(Errno.ENOENT)
+})
+
+test("a folder version checks its own entries without freezing the files inside", async () => {
+  const { filesystem } = await start()
+  const root = await filesystem.root("/work")
+  await root.mkdir("drafts")
+  await write(root, "drafts/note", "first")
+  const earlier = await root.stat("drafts")
+  await root.mkdir("drafts/pictures")
+  const move = (ifVersion: typeof earlier.version) =>
+    root.rename("drafts", "saved", { ifVersion, noReplace: true })
+  expect(await errnoOf(move(earlier.version))).toBe(Errno.ESTALE)
+  expect(await names(root, "drafts")).toEqual(["note", "pictures"])
+  expect(await errnoOf(root.stat("saved"))).toBe(Errno.ENOENT)
+
+  const current = await root.stat("drafts")
+  await write(root, "drafts/note", "second")
+  await move(current.version)
+  expect(await read(root, "saved/note")).toBe("second")
+  expect(await names(root, "saved/pictures")).toEqual([])
 })
