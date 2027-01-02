@@ -53,6 +53,7 @@ export const OF_CASES: readonly Guest[] = [
   "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
+  "files/changed-ahead.c",
   "life/ticking-threads.c",
   "life/zone-calls.c",
   "mounts/fills-mount.c",

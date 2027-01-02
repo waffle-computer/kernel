@@ -176,8 +176,11 @@ export class DiskLoads {
     const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
     // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
     this.source.file.getSize()
+    // The place that ended the file may be one that came ahead. So the next time the page comes alone, and if that one can be read, it
+    // is nobody's error.
+    const most = isAgain && first !== LOAD_ROOM ? 1 : count
     try {
-      const errno = this.bring(ino, first, count)
+      const errno = this.bring(ino, first, most)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno

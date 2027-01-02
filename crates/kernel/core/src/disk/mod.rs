@@ -21,6 +21,7 @@ mod records;
 mod take;
 mod unsaved;
 
+pub use cache::MOST_EXPECTED;
 pub use kept::{answer_over, keep_pages, pages_over, pages_unneeded};
 pub use names::is_coming;
 

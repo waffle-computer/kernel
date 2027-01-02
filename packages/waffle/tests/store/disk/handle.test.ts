@@ -528,11 +528,11 @@ test("a full disk that is only a restart of the browser's storage is no error fo
   expect(how).toBe(FINISHED)
 })
 
-/** Others push the first page of a file out of memory, and are what is written again when the file is opened. */
-function* pushOut(system: System, row: number, others: string): Generator<void> {
+/** Others push the first pages of a file out of memory, and are what is written again when the file is opened. */
+function* pushOut(system: System, row: number, others: string, pages = 1): Generator<void> {
   const { store, w } = system
-  const isInMemory = (): boolean =>
-    w[store.at.inode + row * InodeField.WORDS + InodeField.DIRECT]! > 0
+  const places = store.at.inode + row * InodeField.WORDS + InodeField.DIRECT
+  const isInMemory = (): boolean => w.subarray(places, places + pages).some((place) => place > 0)
   for (let i = 0; isInMemory() && i < 100; i++) {
     put(store, `/${others}${i}`, 2, 20)
     yield* sync(system)
@@ -541,9 +541,14 @@ function* pushOut(system: System, row: number, others: string): Generator<void> 
 }
 /** Where the program's Worker asks for pages. */
 const LOAD = Head.LOADS + 1 * LoadField.WORDS
-/** Ask for that page, and expect an answer. */
-function* ask({ w }: System, row: number, expected: number): Generator<void> {
-  w.set([row, 0, 1], LOAD + LoadField.INODE)
+/** Ask for the first page, or for `count` from another one on, and expect an answer. */
+function* ask(
+  { w }: System,
+  row: number,
+  expected: number,
+  [first, count] = [0, 1],
+): Generator<void> {
+  w.set([row, first, count], LOAD + LoadField.INODE)
   Atomics.store(w, LOAD + LoadField.STATE, LoadState.ASKED)
   while (w[LOAD + LoadField.STATE] === LoadState.ASKED) yield
   expect(w[LOAD + LoadField.ERRNO]).toBe(expected)
@@ -566,6 +571,28 @@ test("one place that cannot be read is an error for whoever reads it, and for no
     yield* ask(system, row, -Errno.IO)
     put(store, "/good", 3)
     yield* sync(system)
+    expect(fileState(w)).toBe(FileState.OPEN)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a place that cannot be read is no error for whoever wants a page before it and gets others with it", async () => {
+  const [PAGES, WANTED, BAD] = [6, 1, 3]
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, disk, w } = system
+    put(store, "/long", 1, PAGES)
+    yield* sync(system)
+    const stat = newStat()
+    expect(store.stat("/long", true, stat)).toBe(0)
+    yield* pushOut(system, stat.row, "other", PAGES)
+    file.unreadable = disk.index.blockOf(stat.ino, BAD) * PAGE
+    yield* ask(system, stat.row, 0, [WANTED, PAGES - WANTED])
+    const places = store.at.inode + stat.row * InodeField.WORDS + InodeField.DIRECT
+    const isInMemory = (page: number): boolean => w[places + page]! > 0
+    expect([WANTED, WANTED + 1, BAD].map(isInMemory)).toEqual([true, false, false])
+    yield* ask(system, stat.row, 0, [WANTED + 1, PAGES - WANTED - 1])
+    yield* ask(system, stat.row, -Errno.IO, [BAD, 1])
     expect(fileState(w)).toBe(FileState.OPEN)
   })
   expect(how).toBe(FINISHED)

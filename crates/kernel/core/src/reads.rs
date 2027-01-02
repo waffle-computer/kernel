@@ -10,13 +10,14 @@
 //! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
 //! see [`ends_before`]. Programs in the system image are read in place, see [`read_in_image`].
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, changed, kind_of};
+use crate::disk::MOST_EXPECTED;
 use crate::held::{Step, hold, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::{ask_for, ends_before, is_lost, stop_of};
+use crate::loads::{ask_for, came_before, ends_before, is_lost, stop_of};
 use crate::mappings::access::{self, Source};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
-use crate::pages::{page_index, page_offset, place_of};
+use crate::pages::{page_index, page_offset, pages_of, place_of};
 use crate::writes::{AT_POSITION, Spot};
 use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, mode_flag, moved, told};
@@ -654,8 +655,14 @@ impl Wanted {
                 Err(Halt::Torn(())) => {}
             }
         }
-        let count = pages_from(missing, from, self.bytes);
-        Err(ask_for(outside, me, fd, step, missing, count))
+        let wanted = pages_from(missing, from, self.bytes);
+        // What came with it may have pushed it out again. So now it comes with no more than the read wants.
+        let more = if came_before(me, step, reader.inode, missing) {
+            0
+        } else {
+            ahead(reader.row, missing, wanted)
+        };
+        Err(ask_for(outside, me, fd, step, missing, wanted + more))
     }
     /// The step up to this page. With [`moved::NEEDS_MORE`] beside the count, because it is not the end of the file. `is_last`: the
     /// call is over with it all the same, and leaves nothing to other steps.
@@ -716,6 +723,42 @@ fn pages_from(first: u32, position: f64, bytes: u32) -> u32 {
     let last = page_index(position + (bytes.min(LONGEST) - 1) as f64);
     // Another thread may have moved the position.
     (last.saturating_sub(first) + 1).min(MOST)
+}
+/// How many pages more the disk brings with the `wanted` ones from `first` on, so that the next reads need not wait for it.
+///
+/// The pages in memory right before the missing one tell how the file is read. Whoever goes through it has left many there, and asks
+/// for as many again, so the number doubles with each question. The file needs no word for its readers, and several of them don't
+/// disturb each other. Linux does this for a miss that its state of the open file doesn't explain (`page_cache_sync_ra`). It asks for
+/// `wanted` more than that, which costs reads of a few pages at any place more than it gives the others.
+///
+/// A read at any place mostly finds none or one there, and gets only its own. But whoever reads many parts of a file, each in a row,
+/// gets up to as many pages behind each part as it has, and may never want them.
+#[inline(always)]
+fn ahead(row: &Inode, first: u32, wanted: u32) -> u32 {
+    /// The disk Worker brings no more at once.
+    const MOST: u32 = MOST_EXPECTED;
+    /// Of the free pages no question takes more than one of so many for what nobody has asked for yet. When nearly all pages have
+    /// changes that the disk doesn't have, the last free ones are for those who need them.
+    const SHARE: u32 = 16;
+    let free = head().pages_left().get().max(0) as u32;
+    let most = MOST.min(free / SHARE);
+    if most <= wanted {
+        return 0;
+    }
+    let left = pages_of(row.size().get()).saturating_sub(first);
+    let all = in_memory_before(row, first, most).min(left);
+    all.saturating_sub(wanted)
+}
+/// How many pages in a row are in memory before this one. It doesn't count further than to `most`.
+#[inline(always)]
+fn in_memory_before(row: &Inode, page: u32, most: u32) -> u32 {
+    let most = most.min(page);
+    for back in 0..most {
+        if !matches!(place_of(row, page - back - 1), Place::In(_)) {
+            return back;
+        }
+    }
+    most
 }
 /// The file behind an open file.
 #[derive(Clone, Copy)]
