@@ -5,8 +5,19 @@ import { Signal } from "../../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { M, MEMORY_BASE, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { endProcess } from "../../processes.ts"
+import { PROT } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
-import { ADD32, COPY, NOTIFY, System, WAIT32, type Program } from "./joined.ts"
+import {
+  ADD32,
+  COPY,
+  COPY_2,
+  NOTIFY,
+  PATH_2,
+  type Program,
+  System,
+  TWIN_2,
+  WAIT32,
+} from "./joined.ts"
 
 await chooseForFile(afterAll)
 
@@ -93,6 +104,26 @@ test("the first mapping arrives while local and remote siblings sleep", async ()
   await a.end()
 })
 
+test("two threads of one instance resume their own mappings of different files", async () => {
+  const { system, a, b } = await pair()
+  system.holdBack(system.world)
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  // The instance uses the same sleep callback for both threads.
+  a.onSleep = first.resolve
+  const one = a.map(a.open())
+  await first.promise
+  a.onSleep = second.resolve
+  const two = b.map(b.open(PATH_2), PROT, TWIN_2, COPY_2)
+  await second.promise
+  system.arrive(system.world)
+  expect(await Promise.all([one, two])).toEqual([0, 0])
+  expect(a.maps).toBe(2)
+  await b.end()
+  await a.end()
+  expect(a.inside).toBe(0)
+})
+
 test("starting and ending siblings leave the suspended mapping work in its turn", async () => {
   const { system, a, b } = await pair()
   system.holdBack(system.world)
@@ -152,21 +183,48 @@ test("an exchange that tears during a sleep marks its own task", async () => {
   expect(a.task.over).toBeUndefined()
 })
 
-test("after a waiting thread leaves, a replacement in its slot starts with clean state", async () => {
-  const { a, b, system } = await pair()
-  expect(await a.map(a.open())).toBe(0)
-  b.place.seat.enter!()
-  const left = b.place.entry!.outside(
-    b.task,
+/** End the sleeping thread while its sibling has the instance. */
+async function endInSleep(thread: Program, sibling: Program): Promise<void> {
+  thread.place.seat.enter!()
+  await thread.place.entry!.outside(
+    thread.task,
     async () => {
-      a.place.seat.enter!()
+      sibling.place.seat.enter!()
     },
     {
       sleep: async () => {},
       isOver: () => true,
     },
   )
-  await left
+}
+
+test("a thread ended in its sleep gives its room back exactly once", async () => {
+  const { a, b, system } = await pair()
+  expect(await a.map(a.open())).toBe(0)
+  const onlyA = a.rooms[0]
+  expect(onlyA).not.toBe(0n)
+  expect(await b.call("sched_yield")).toBe(0)
+  await b.place.entry!.readyToFill()
+  const both = a.rooms[0]
+  expect(both).not.toBe(onlyA)
+
+  await endInSleep(b, a)
+  expect(a.rooms[0]).toBe(onlyA)
+  const next = await system.thread(a, true)
+  await next.place.entry!.readyToFill()
+  expect(a.rooms[0]).toBe(both)
+  await b.end()
+  expect(a.rooms[0]).toBe(both)
+  await next.end()
+  expect(a.rooms[0]).toBe(onlyA)
+  await a.end()
+  expect(a.rooms[0]).toBe(0n)
+})
+
+test("after a waiting thread leaves, a replacement in its slot starts with clean state", async () => {
+  const { a, b, system } = await pair()
+  expect(await a.map(a.open())).toBe(0)
+  await endInSleep(b, a)
   await b.end()
   endProcess(system.world.kernel, b.task.slot, THREAD_OVER)
   const next = await system.thread(a, true)
