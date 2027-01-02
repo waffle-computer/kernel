@@ -2,13 +2,9 @@
 import {
   type InstallProgramsOptions,
   type ProgramInstallation,
-  type ProgramPackage,
   ProgramRollbackError,
 } from "../../types/programs.ts"
-import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { ErrnoName } from "../../../../core/control/errno-name.ts"
-import { tell } from "../../own/callbacks.ts"
-import type { PageAdapter } from "../../../lane/adapters.ts"
 import type { Machine, Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import { loadOf } from "./loads.ts"
@@ -19,7 +15,8 @@ import {
   cancelled,
   failureOf,
   type InstallOrder,
-  orderOf,
+  claim,
+  reportFailure,
   pathsIn,
   type ProgramPlan,
   release,
@@ -44,13 +41,6 @@ interface Installed {
   readonly made: string[]
   /** Files of an earlier page that it has taken over. They stay when the programs go. */
   readonly kept: { readonly path: string; readonly payload: Payload }[]
-}
-export interface Registered {
-  /** Settled when a command can find it, or when that failed. */
-  readonly placed: Promise<void>
-  /** After the first command, loads and compiles it, unless it was released, or the runtime has ended or lost its files. */
-  readonly preload: () => Promise<void>
-  readonly release: () => void
 }
 type Collect = (error: unknown) => void
 
@@ -98,12 +88,12 @@ export class Installer {
     this.parts.catch(() => {})
   }
 
-  async install(
-    packages: readonly ProgramPackage[],
-    options?: InstallProgramsOptions,
-  ): Promise<ProgramInstallation> {
+  /** A collection member owns its paths separately so it can be removed on its own. */
+  async install(plan: ProgramPlan, onLoad: InstallProgramsOptions["onLoad"]): Promise<ProgramInstallation> {
     this.page.ending.mustGoOn()
-    return this.carryOut(orderOf(this.owners, packages, options))
+    const plans = [plan]
+    claim(this.owners, plans)
+    return this.carryOut({ plans, hooks: [], onLoad })
   }
   /** What a package of the same name has prepared for others stays: whoever gives an order has its paths before anything is taken back. */
   async carryOut({ plans, hooks, signal, onLoad }: InstallOrder): Promise<ProgramInstallation> {
@@ -120,7 +110,11 @@ export class Installer {
     try {
       await this.change(this.place(installed, signal))
     } catch (error) {
+      reportFailure(plans, onLoad, error)
       throw failureOf(error, await uninstall())
+    }
+    for (const entry of entries) {
+      if (entry.payload.plan.preload) void this.preloadLater(entry).catch(() => {})
     }
     let gone: Promise<void> | undefined
     const executables = entries.flatMap(({ paths }) => paths)
@@ -130,31 +124,13 @@ export class Installer {
     }
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
   }
-  /** One program without a package, whose path is claimed already. */
-  register(
-    plan: ProgramPlan,
-    onLoad: InstallProgramsOptions["onLoad"],
-    adapter?: PageAdapter,
-  ): Registered {
-    const { program } = plan
-    const entry = this.entryOf(plan, onLoad, adapter)
-    this.owners.give(entry)
-    const installed: Installed = { entries: [entry], hooks: [], made: [], kept: [] }
-    let gone: Promise<unknown> | undefined
-    const release = (): void => void (gone ??= placed.then(() => take()))
-    const take = (): Promise<unknown> => this.change(this.uninstall(installed))
-    const placed = this.change(this.place(installed, undefined)).catch((error: unknown) => {
-      if (onLoad) tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
-      gone ??= take()
-    })
-    const preload = async (): Promise<void> => {
-      const { ending, life } = this.page
-      await afterFirstCommand(this.page)
-      if (ending.hasBegun || life.ownership.isLost) return
-      // Another program may have its path by now.
-      if (this.owners.at(program.path) === entry) await this.preload(program.path)
-    }
-    return { placed, preload, release }
+  /** The first start retries a failed background load. A replacement must never inherit it. */
+  private async preloadLater(entry: Entry): Promise<void> {
+    await afterFirstCommand(this.page)
+    const { ending, life } = this.page
+    if (ending.hasBegun || life.ownership.isLost) return
+    const [path] = entry.paths
+    if (this.owners.at(path) === entry) await this.preload(path)
   }
   /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
   async preload(path: string): Promise<void> {
@@ -194,10 +170,9 @@ export class Installer {
   private entryOf(
     { program, origin, ...plan }: ProgramPlan,
     onLoad: InstallProgramsOptions["onLoad"],
-    adapter?: PageAdapter,
   ): Entry {
     const tellOne = onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state))
-    const all = { ...plan, load: loadOf(origin), adapter, onLoad: tellOne }
+    const all = { ...plan, load: loadOf(origin), onLoad: tellOne }
     const payload = new Payload(all, this.page.supplies, this.parts)
     return { paths: plan.paths, interpreter: origin.script?.interpreter, payload }
   }

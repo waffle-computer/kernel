@@ -35,6 +35,7 @@ export function loadOf({ path, wasm, source, script, maxDownloadBytes }: Origin)
     const url = downloadOf(wasm, maxDownloadBytes)
     return async () => url
   }
+  if (wasm === undefined && source instanceof Uint8Array) return async () => source
   if (wasm === undefined && typeof source === "function")
     return (signal) => bytesFrom(source, signal)
   throw new TypeError(`Program ${path} must give its wasm as a URL or a source loader`)

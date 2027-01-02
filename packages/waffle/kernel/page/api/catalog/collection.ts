@@ -12,6 +12,7 @@ import { ProgramConflictError, ProgramRollbackError } from "../../types/programs
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import type { Page } from "../page.ts"
 import { bareName, identityOf, isCalled, pathsOf } from "./definition.ts"
+import { plansFor, type Plans, type ProgramPlan } from "./plan.ts"
 import type { Installer } from "./installer.ts"
 
 const Mode = { OnDemand: "onDemand", Preload: "preload" } as const satisfies Record<
@@ -57,7 +58,7 @@ export class Collection {
     { onDemand, preload }: Required<Pick<ProgramsOptions, "onDemand" | "preload">>,
   ) {
     this.last = page.started
-    const added = this.add(onDemand.concat(preload))
+    const added = this.add(onDemand.concat(preload), undefined, preload)
     this.installed = added.catch(() => {})
     this.ready = added.then(() => this.loadAll(preload))
     // Whoever doesn't ask need not hear of it.
@@ -69,12 +70,12 @@ export class Collection {
   get(name: string): ProgramHandle | undefined {
     return this.find(name)?.handle
   }
-  async onDemand(packages: readonly ProgramPackage[]): Promise<void> {
-    await this.add(packages)
+  async onDemand(packages: readonly ProgramPackage[], plans: Plans): Promise<void> {
+    await this.add(packages, plans)
     for (const member of packages.flatMap((pkg) => this.select(pkg))) member.mode = Mode.OnDemand
   }
-  async preload(targets: readonly (ProgramPackage | string)[]): Promise<void> {
-    await this.add(targets.filter((target) => typeof target !== "string"))
+  async preload(targets: readonly (ProgramPackage | string)[], plans: Plans): Promise<void> {
+    await this.add(targets.filter((target) => typeof target !== "string"), plans, targets)
     await this.loadAll(targets)
   }
   /** Takes everything away, and lets each package release what it has. */
@@ -103,14 +104,15 @@ export class Collection {
 
   // Adding
 
-  private async add(packages: readonly ProgramPackage[]): Promise<void> {
+  private async add(packages: readonly ProgramPackage[], plans?: Plans, eager: readonly (ProgramPackage | string)[] = []): Promise<void> {
     this.page.ending.mustGoOn()
     if (packages.length === 0) return void (await this.last)
-    const work = this.last.then(() => this.addNow(packages))
+    const captured = plans ?? plansFor(packages)
+    const work = this.last.then(() => this.addNow(packages, captured, eager))
     this.last = work.catch(() => {})
     return work
   }
-  private async addNow(packages: readonly ProgramPackage[]): Promise<void> {
+  private async addNow(packages: readonly ProgramPackage[], plans: Plans, eager: readonly (ProgramPackage | string)[]): Promise<void> {
     this.page.ending.mustGoOn()
     const plan: Plan = { fresh: [], families: new Map() }
     for (const pkg of packages) this.planPackage(plan, pkg, pkg.programs)
@@ -120,7 +122,11 @@ export class Collection {
       member.family.members.add(member)
     }
     try {
-      for (const member of plan.fresh) await this.install(member)
+      const explicit = new Set(eager.flatMap((target) => this.select(target)))
+      for (const member of plan.fresh) {
+        const captured = plans.get(member.program)!
+        await this.install(member, explicit.has(member) ? { ...captured, preload: false } : captured)
+      }
     } catch (error) {
       const removed = await Promise.allSettled(plan.fresh.map((member) => this.remove(member)))
       const errors = errorsIn(removed)
@@ -183,13 +189,10 @@ export class Collection {
     }
     return member
   }
-  private async install(member: Member): Promise<void> {
+  private async install(member: Member, plan: ProgramPlan): Promise<void> {
     if (member.removal) return
-    const { program, family } = member
     // The package's own `dispose` waits for the last of its programs.
-    member.installing = this.installer.install([{ name: family.name, programs: [program] }], {
-      onLoad: (_, state) => this.tell(member, state),
-    })
+    member.installing = this.installer.install(plan, (_, state) => this.tell(member, state))
     await member.installing
   }
 

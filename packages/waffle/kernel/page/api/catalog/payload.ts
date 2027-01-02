@@ -8,7 +8,6 @@ import { ProgramConflictError, type ProgramLoadState } from "../../types/program
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { Errno, NONE } from "../../../tables/layout.ts"
 import { SOURCE_WORDS, type Stat as StoreStat } from "../../../tables/files.ts"
-import type { PageAdapter } from "../../../lane/adapters.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf, wordsOf } from "../../../late/source.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
@@ -41,8 +40,6 @@ export interface PayloadParts extends Pick<
 }
 export interface PayloadPlan extends Omit<ProgramPlan, "program" | "origin"> {
   readonly load: Load
-  /** Where the JavaScript is that the program brings along. */
-  readonly adapter: PageAdapter | undefined
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }
 type Lanes = Awaited<ReturnType<Machine["openLanes"]>>
