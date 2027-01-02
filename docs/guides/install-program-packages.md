@@ -97,8 +97,8 @@ Call `installation.dispose()` to stop new launches and remove unchanged files th
 created. Running processes continue. You can keep working while the promise is pending.
 If a program asks the page to remove it, let it exit before awaiting `dispose()`.
 A program that waits for its own removal will wait until the runtime ends.
-It resolves once those processes have stopped, each package's `dispose` hook has run and
-the paths are free. Await it before reinstalling. For a collection entry use `handle.remove()`.
+The promise resolves once those processes have stopped, each package's `dispose` hook has run
+and the paths are free. Await it before reinstalling. For a collection entry use `handle.remove()`.
 
 For a separate `installPrograms` installation, call `installation.dispose()`
 before ending the runtime. Only packages in `runtime.programs` get their

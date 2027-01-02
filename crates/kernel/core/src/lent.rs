@@ -69,6 +69,12 @@ fn lend(locked: Locked, me: Caller, file: FileId, step: Step, bytes: u32) -> u32
     stage.put_word(shown::TAIL, block.index());
     stage.put_word(shown::FIRST, block.bytes().place());
     keep(locked, me, file, step);
+    // A full block may be the first part of a send. If publication loses the race, the
+    // next first step chooses its own limit. A resumed transfer never replaces it.
+    if bytes > BlockId::BYTES && !step.is_later() && file.row().kind().is(FileKind::Socket) {
+        let socket = file.row().socket().get().row();
+        locked.set(me.thread.socket_limit(), socket.send_limit().get());
+    }
     bytes.min(BlockId::BYTES)
 }
 #[inline(always)]

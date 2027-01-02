@@ -55,6 +55,8 @@ export class Payload {
   /** Only while a buffered load is filling the first file. */
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
+  /** Only when the first load passed a path before the installer placed it. */
+  private late: (() => Promise<void>) | undefined
   private refusedModule: Refused | undefined
   private isLoaded = false
   private readonly readers = new Readers()
@@ -106,10 +108,12 @@ export class Payload {
     if (this.closing.signal.aborted) return Promise.reject(uninstalled())
     if (this.refusedModule) return Promise.reject(this.refusedModule)
     if (this.loading) return this.loading
-    const loading = this.run()
+    return this.track(this.run())
+  }
+  private track(loading: Promise<void>): Promise<void> {
     this.loading = loading
     loading.catch((error: unknown) => {
-      this.loading = undefined
+      if (this.loading === loading) this.loading = undefined
       if (error instanceof Refused && error.permanent) this.refusedModule = error
     })
     return loading
@@ -312,14 +316,17 @@ export class Payload {
     this.answerFor(contents)
     const files: StoreStat[] = []
     // After a failure half way, some await what the others don't any more.
+    const sources = new Set([before, this.unknown])
+    this.known = contents
     for (const path of this.plan.paths)
-      for (const from of new Set([before, this.unknown])) {
+      for (const from of sources) {
         const file = await places.change(path, from, contents)
         if (!file) continue
         if (lanes) this.adapt(path, file, lanes)
         files.push(file)
       }
-    this.known = contents
+    this.late =
+      files.length < this.plan.paths.length ? () => this.giveAliases(places, lanes) : undefined
     const [file] = files
     if (!file) throw replaced(this.plan.paths[0])
     return file
@@ -356,20 +363,17 @@ export class Payload {
   }
   /** Somebody wants a program that isn't loaded yet. Its file awaits something else afterwards, so they look again. */
   private async first(): Promise<Uint8Array> {
-    if (!this.isLoaded) {
-      await this.load()
-      return NOTHING
-    }
-    // The first start can finish before the installer puts down the last alias.
-    // Only files still awaiting this installation's private source need the result.
-    const { places } = await this.parts
-    const lanes = await this.openLanes(this.closing.signal)
+    await this.load()
+    // Another start may already be changing an alias. Keep each change and its adapter in the same load.
+    if (this.late) await this.track(this.load().then(this.late))
+    return NOTHING
+  }
+  private async giveAliases(places: Places, lanes: Lanes | undefined): Promise<void> {
     for (const path of this.plan.paths) {
       const file = await places.change(path, this.unknown, this.known)
       this.closing.signal.throwIfAborted()
       if (file && lanes) this.adapt(path, file, lanes)
     }
-    return NOTHING
   }
   /** The bytes for another path, or for a file that did not get them because a load failed near its end. */
   private async again(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
@@ -377,7 +381,10 @@ export class Payload {
       this.closing.signal.throwIfAborted()
       return this.readers.read(signal, (stop) => this.readStreamed(source, stop))
     }
-    const bytes = this.bytes ?? (await this.read(source))
+    // The load itself needs the buffer to fill its first file. All other reads wait for the adapter.
+    if (this.bytes) return this.bytes
+    if (this.plan.adapter) await this.load()
+    const bytes = await this.read(source)
     if (bytes) return bytes
     if (this.isLoaded) this.loading = undefined
     await this.load()

@@ -2,13 +2,25 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { chooseForFile } from "../../../scene.ts"
-import { endWorlds, failureOf, hearFiles, one, tell, until, WASM, wasmOf, World } from "./world.ts"
+import {
+  adapterOf,
+  endWorlds,
+  failureOf,
+  hearFiles,
+  one,
+  tell,
+  until,
+  WASM,
+  wasmOf,
+  World,
+} from "./world.ts"
 
 await chooseForFile(afterAll)
 afterEach(endWorlds)
 
 const TOOL = "/bin/tool"
 const ALIAS = "/bin/alias"
+const FIRST_ADAPTER = 1
 
 test("an installed package keeps its adapter when selected again after the name was released", async () => {
   const world = new World({ [TOOL]: tell })
@@ -23,6 +35,20 @@ test("an installed package keeps its adapter when selected again after the name 
   expect(programs.get(TOOL)).toBe(first)
   expect(first?.state.kind).toBe("loaded")
   expect(world.lanes.adapters).toHaveLength(1)
+})
+
+// A selection still looks up the released name until the first call publishes its members.
+test.failing("a pending package keeps its adapter after release", async () => {
+  const world = new World()
+  const { programs, registerAdapter } = world.runtime
+  const release = registerAdapter("bun", "https://site.example/bun.js")
+  const pkg = one("tool", { adapter: "bun" })
+  const adding = programs.onDemand(pkg)
+  release()
+  const loading = failureOf(programs.preload(pkg))
+  await adding
+  expect(await loading).toBeUndefined()
+  expect(programs.get(TOOL)?.state.kind).toBe("loaded")
 })
 
 test("a script loaded ahead finds its interpreter later in the same package", async () => {
@@ -48,6 +74,18 @@ test("an unknown preload name leaves the package beside it installed", async () 
   )
   expect(programs.get("tool")?.path).toBe(TOOL)
   expect(await world.print(TOOL)).toBe(TOOL)
+})
+
+test("an unknown preload name still lets the installed package load in the background", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  const pkg = one("tool", { preload: true })
+  expect(String(await failureOf(programs.preload(pkg, "nobody")))).toContain("not installed")
+  // A later preload runs through the same installer after the background request.
+  await programs.preload(one("other"))
+  expect(programs.get(TOOL)?.state.kind).not.toBe("registered")
+  await until(() => world.compiled.includes(TOOL))
+  expect(programs.get(TOOL)?.state.kind).toBe("loaded")
 })
 
 test("the collection takes the program list before waiting", async () => {
@@ -93,8 +131,11 @@ test("an abort while the last file is made rejects the call and removes its file
   expect(world.runtime.programs.path).toEqual([])
 })
 
-/** Run a command immediately after the installer publishes its first file. */
-function afterFirstFile({ files }: World, start: () => Promise<void>): void {
+type Start = () => Promise<void>
+
+/** Run after the first file is published. The test can arm the same hook for another change. */
+function afterFirstFile({ files }: World, start: Start): (again: Start) => void {
+  let next: Start | undefined = start
   let made = false
   hearFiles(files, () => {
     made = true
@@ -103,26 +144,97 @@ function afterFirstFile({ files }: World, start: () => Promise<void>): void {
   files.patient = async (work) => {
     const result = await patient.call(files, work)
     if (!made) return result
-    files.patient = patient
-    await start()
+    made = false
+    const run = next
+    next = undefined
+    await run?.()
     return result
+  }
+  return (again) => {
+    next = again
   }
 }
 
 test("a command starting during placement is not a conflict with its own file", async () => {
-  const world = new World({ [TOOL]: tell, [ALIAS]: tell })
-  world.runtime.registerAdapter("tool", "https://site.example/tool.js")
-  await world.runtime.filesystem.stat("/")
+  const world = await withAlias()
   let output: string | undefined
   afterFirstFile(world, async () => {
     output = await world.print(TOOL)
   })
-  const pkg = one("tool", { adapter: "tool", aliases: [ALIAS] })
-  const installed = await installPrograms(world.runtime, [pkg])
+  const installed = await installPrograms(world.runtime, [aliased()])
   expect(output).toBe(TOOL)
   expect(await world.print(ALIAS)).toBe(ALIAS)
   await installed.dispose()
   expect(await world.mode(TOOL)).toBeUndefined()
+})
+
+/** Let the next start ask for its source and run its ready continuations before resuming placement. */
+function nextRequest({ files }: World): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const { hold } = files
+  files.hold = (row, source) => {
+    files.hold = hold
+    setImmediate(resolve)
+    return hold.call(files, row, source)
+  }
+  return promise
+}
+
+async function withAlias(): Promise<World> {
+  const world = new World({ [TOOL]: tell, [ALIAS]: tell })
+  world.runtime.registerAdapter("tool", "https://site.example/tool.js")
+  await world.runtime.filesystem.stat("/")
+  return world
+}
+const aliased = () => one("tool", { adapter: "tool", aliases: [ALIAS] })
+
+test("a late alias starts on its first try while the primary file is still filling", async () => {
+  const world = await withAlias()
+  const { files } = world
+  const { bring } = files
+  const filling = Promise.withResolvers<void>()
+  files.bring = async (...given) => {
+    files.bring = bring
+    const asked = nextRequest(world)
+    filling.resolve()
+    await asked
+    return bring.apply(files, given)
+  }
+  let primary: Promise<string> | undefined
+  afterFirstFile(world, () => {
+    primary = world.print(TOOL)
+    return filling.promise
+  })
+  await installPrograms(world.runtime, [aliased()])
+  const [exit, output] = await Promise.all([world.exit(ALIAS), primary])
+  expect(output).toBe(TOOL)
+  expect(exit).toMatchObject({ kind: "exited", code: 0 })
+  expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
+})
+
+test("a second start sees the adapter before a late alias gets any bytes", async () => {
+  const world = await withAlias()
+  const again = afterFirstFile(world, async () => {
+    expect(await world.print(TOOL)).toBe(TOOL)
+  })
+  await installPrograms(world.runtime, [aliased()])
+  let second: Promise<string> | undefined
+  again(() => {
+    const asked = nextRequest(world)
+    second = world.print(ALIAS)
+    return asked
+  })
+  const seen: number[] = []
+  const { files } = world
+  const { bring } = files
+  files.bring = (...given) => {
+    seen.push(adapterOf(world, ALIAS))
+    return bring.apply(files, given)
+  }
+  const first = await world.print(ALIAS)
+  expect([first, await second]).toEqual([ALIAS, ALIAS])
+  expect(new Set(seen)).toEqual(new Set([FIRST_ADAPTER]))
+  expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
 })
 
 test("a conflict waits for this installation's running command before rejecting", async () => {
