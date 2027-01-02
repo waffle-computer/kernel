@@ -2766,8 +2766,8 @@ index 0000000..a7b555e
 +    }
 +}
 +
-+// No C function gives __tm_nsec a value: timegm and mktime leave stack bytes in it, and the others
-+// skip it.
++// The extra __tm_nsec field is outside the whole-second calendar value.
++// Ignore it for equality and hashing even if a caller has set it.
 +#[cfg(feature = "extra_traits")]
 +impl PartialEq for tm {
 +    fn eq(&self, other: &Self) -> bool {

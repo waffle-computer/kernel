@@ -177,9 +177,9 @@ and `sigfillset` write only the first eight, one bit for each of the 64 signals.
 With `extra_traits`, `sigaction` compares and hashes its handler, mask and flags.
 [Rust libc's musl definition](https://github.com/rust-lang/libc/blob/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like/linux/musl/mod.rs#L89-L96)
 derives these traits and includes `sa_restorer`. Waffle leaves that field out because libc never uses it and callers can leave it
-unwritten. `tm` leaves out `__tm_nsec` for the same reason: `timegm` and `mktime` copy stack bytes into it, and `gmtime_r` and
-`localtime_r` skip it. `sockaddr_storage` has none of these traits. Its data stays `MaybeUninit`, since the kernel writes only the bytes of the
-actual address.
+unwritten. Equality and hashing for `tm` ignore the Waffle field `__tm_nsec`. Successful conversions from whole seconds
+clear it to zero. `sockaddr_storage` has none of these traits. Its data stays `MaybeUninit`, since the kernel writes
+only the bytes of the actual address.
 
 Programs can use `struct tm` and the calendar calls `gmtime_r`, `localtime_r`, `mktime`,
 `timegm` and `tzset`. The bindings also declare `putenv`, `strsignal`, `sync`,
