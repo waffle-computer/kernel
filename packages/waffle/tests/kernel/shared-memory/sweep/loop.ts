@@ -6,6 +6,7 @@ import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
+import { hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import {
   type DiskJob,
   type DiskMail,
@@ -313,6 +314,15 @@ export class Loop {
     const { errors } = this.scene
     await until(what, () => isDone() || errors.length > 0)
     expect(errors).toEqual([])
+  }
+  /**
+   * The disk has all that the files' pages have, and of `part` all that its buffer has too. Whoever wants to see that on the disk looks
+   * once after this, because each look mounts the volume in this thread.
+   */
+  async filesAreSaved(part?: number): Promise<void> {
+    const store = { w: this.w, at: this.scene.world.at }
+    const isInFiles = (): boolean => part === undefined || !this.scene.isDirty(part)
+    await this.until("the files are saved", () => isInFiles() && !hasUnsavedInFiles(store))
   }
   /** Another Worker, which can have the buffer to itself. */
   async other(part: number): Promise<(action: Busy) => number> {

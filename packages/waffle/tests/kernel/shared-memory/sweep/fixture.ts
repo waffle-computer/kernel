@@ -35,8 +35,9 @@ const MEMORY_PAGES = 256
 const ROOMY = 64 * PAGE
 /** Longer than any test, so that only a wake-up can have started what a test sees. */
 export const NEVER_MS = 600_000
-const WAIT_MS = 5000
 const LOOK_MS = 2
+/** 5 s and more. Counted in turns, because everybody shares this thread: when it stands still for seconds, nobody has had time. */
+const TURNS_MOST = 2500
 /** Whoever never waits for anything asks for ever, and then no timer ends the test either. */
 const RETIRES_MOST = 1000
 const PROGRAM = 0
@@ -79,9 +80,8 @@ export function rowOf(part: number): number {
 }
 
 export async function until(what: string, isDone: () => boolean): Promise<void> {
-  const end = performance.now() + WAIT_MS
-  while (!isDone()) {
-    if (performance.now() > end) throw new Error(`waited in vain until ${what}`)
+  for (let turns = 0; !isDone(); turns++) {
+    if (turns === TURNS_MOST) throw new Error(`waited in vain until ${what}`)
     await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
   }
 }

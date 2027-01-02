@@ -12,7 +12,6 @@ import {
   letGoOnceSaved,
   takeBack,
 } from "../../../../store/disk/disk-hold.ts"
-import { hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import { Answer } from "../../core.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -57,7 +56,8 @@ test("the loop saves and frees a part once nobody maps it, without a sync", asyn
   expect(scene.state(mapping.part)).toBe(PartState.Full)
   await scene.isBack()
   expect(scene.read(fd, 12)).toBe(201)
-  await loop.until("the disk has it", () => loop.stored.saved(12) === 201)
+  await loop.filesAreSaved()
+  expect(loop.stored.saved(12)).toBe(201)
 })
 
 /** A large mapping whose first save has failed, because its file found no room. By now there is some. */
@@ -74,9 +74,9 @@ async function failedOnce(): Promise<{ part: number; failedAt: number }> {
 
 test("what has failed isn't tried before its time when another file is saved", async () => {
   await failedOnce()
-  const { looks, scene, w } = loop
+  const { looks, scene } = loop
   scene.open(OTHER)
-  await loop.until("it is saved", () => !hasUnsavedInFiles({ w, at: scene.world.at }))
+  await loop.filesAreSaved()
   expect(loop.looks).toBe(looks)
 })
 
@@ -191,8 +191,7 @@ async function oneIsHeld(size = LARGE, mapMore = async (): Promise<void> => {}) 
   expect(busy(Busy.Take)).toBe(0)
   /** The disk has the second one, although nobody has let go. */
   const isOtherSaved = async (): Promise<void> => {
-    await loop.until("the other file is saved", () => !loop.scene.isDirty(second.part))
-    await loop.until("the disk has it", () => stored.savedIn(OTHER)(size - PIECE) === 94)
+    await loop.filesAreSaved(second.part)
     isWhole(stored.savedIn(OTHER), 94, size)
   }
   return { second, isOtherSaved, release: () => busy(Busy.Release) }
@@ -223,7 +222,8 @@ test("a last save that goes on with one from before has what was stored since th
   await isOtherSaved()
   loop.scene.write(second.part, 5, 95)
   letGoOnceSaved(loop.w)
-  await loop.until("the disk has it too", () => loop.stored.savedIn(OTHER)(5) === 95)
+  await loop.filesAreSaved(second.part)
+  expect(loop.stored.savedIn(OTHER)(5)).toBe(95)
   await closesWithoutAll()
   expect(loop.w[Head.SYNC_DONE]! - ticket).toBeLessThan(0)
 })

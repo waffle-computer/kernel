@@ -128,8 +128,10 @@ async function held({ path = PATH }: Held = {}) {
   return { fd, mapping, site, page, release: () => expect(busy(Busy.Release)).toBe(0) }
 }
 /** The ordinary change is on the disk. */
-const isOtherSaved = (): Promise<void> =>
-  loop.until("the ordinary file is saved", () => loop.stored.savedIn(OTHER)(0) === WRITTEN)
+async function isOtherSaved(): Promise<void> {
+  await loop.filesAreSaved()
+  expect(loop.stored.savedIn(OTHER)(0)).toBe(WRITTEN)
+}
 
 test("the next page tells of mapped bytes that the last save didn't get, once", async () => {
   const { site, page } = await held()
@@ -405,7 +407,8 @@ test("a tab in line for its file says that mapped bytes are unsaved until it has
   await Bun.sleep(SOME_LOOKS_MS)
   expect([heard, tab.losses.left(), tab.note()]).toEqual([[NO_REFUSAL], false, LOST])
   lock.resolve()
-  await loop.until("the bytes are saved", () => loop.stored.saved(AT) === WRITTEN)
+  await loop.filesAreSaved(mapping.part)
+  expect(loop.stored.saved(AT)).toBe(WRITTEN)
   await loop.until("the tab has heard that too", () => heard.length > 1)
   expect(heard).toEqual([NO_REFUSAL, undefined])
   expect([tab.losses.left(), tab.note()]).toEqual([true, ""])
