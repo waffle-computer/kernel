@@ -45,6 +45,11 @@ pub struct FlowSnapshot {
 }
 
 impl FlowCounters {
+    /// The relay holds so much of the upload.
+    pub fn hold(&self, bytes: usize) {
+        self.to_target.store(bytes as u64, Ordering::Relaxed);
+    }
+
     fn snapshot(&self) -> FlowSnapshot {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         FlowSnapshot {

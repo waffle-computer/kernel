@@ -33,7 +33,7 @@ import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
-import { compileNow } from "./compile.ts"
+import { compileNow, isProgramRefusal } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { forkErrno, mayForkLater } from "./fork-errno.ts"
 import {
@@ -265,9 +265,9 @@ export abstract class Host implements Lifecycle {
   }
   /** It has ended or goes on. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
   private waitNoMore({ slot, awaited }: Task): void {
-    if (!awaited?.work || !awaited.waiting.includes(slot)) return
+    if (!awaited?.waiting.includes(slot)) return
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
-    if (awaited.waiting.length === 0) this.cancelWork(awaited)
+    if (awaited.work && awaited.waiting.length === 0) this.cancelWork(awaited)
   }
   /** Nobody hears what comes of it. */
   private cancelWork(program: Program): void {
@@ -295,9 +295,9 @@ export abstract class Host implements Lifecycle {
     this.wakeWaiting(program)
   }
   /** Compile without waiting for it. The bytes stay as they are. Whoever waits looks for the program again, and may find the original then. */
-  protected load(program: Program, bytes: Uint8Array): void {
+  protected load(program: Program, bytes: Uint8Array, fail?: (error: unknown) => void): void {
     // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
-    this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
+    this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal), fail)
   }
   /** The same for a program from a file, for which nothing is under way. */
   private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
@@ -357,11 +357,11 @@ export abstract class Host implements Lifecycle {
   }
   private tellRefused({ name }: Program, why: unknown): void {
     this.options.diagnostic?.(`cannot compile ${name}: ${String(why)}\n`)
+    if (why instanceof PackedError) this.options.complain?.(why.message)
   }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.tellRefused(program, error)
-    if (error instanceof PackedError) this.options.complain?.(error.message)
     program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */
@@ -394,12 +394,18 @@ export abstract class Host implements Lifecycle {
     if (program.module && program.companions.length === 0 && forkInside(program.module))
       this.loadCompanion(program)
   }
+  /** A start retries a failed preload. Only a file known to be incompatible keeps its refusal for this version. */
+  private preloadFailed(program: Program, error: unknown): void {
+    this.tellRefused(program, error)
+    if (program.id === NONE && isProgramRefusal(error)) program.failure = ENOEXEC
+  }
   /** Compile a program of the system image before anybody asks for it. */
-  preload(name: string): Promise<void> {
-    const id = this.image.entries.findIndex((entry) => entry.name === name)
+  preload(name: string | number): Promise<void> {
+    const id =
+      typeof name === "number" ? name : this.image.entries.findIndex((entry) => entry.name === name)
     const program = this.programs.of(id)
     if (program.module) return Promise.resolve()
-    this.load(program, this.image.bytesOf(id))
+    this.load(program, this.image.bytesOf(id), (error) => this.preloadFailed(program, error))
     return worked(program)
   }
   /** The other Workers hear of the program in this file, if it could be compiled. */
@@ -407,11 +413,7 @@ export abstract class Host implements Lifecycle {
     const { files, budget, programs, core } = this
     if (this.kernel.mutex.holder !== 0) return
     const load = (program: Program, lent: Lent): void =>
-      this.loadFile(program, lent, (error) => {
-        this.refuse(program, error)
-        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
-        this.failureOf(program)
-      })
+      this.loadFile(program, lent, (error) => this.preloadFailed(program, error))
     const file = await compileAhead({ files, budget, programs, load, core }, path)
     if (file) this.options.shareFile?.(file)
   }
@@ -1113,7 +1115,8 @@ export abstract class Host implements Lifecycle {
     if (program.id === NONE && !program.work) return this.compileFile(asker, program, file!)
     // Its bytes are in the image, or with the compiler already.
     file?.forget()
-    if (program.work) return this.waitFor(asker, program)
+    if (program.work || this.image.vouched.hasModule(program.id))
+      return this.waitFor(asker, program)
     return this.await(asker, program, () => this.image.bytesOf(program.id))
   }
   /** `BLOCK` while `program` is read and compiled, or why it can't be read. */
@@ -1522,6 +1525,8 @@ export abstract class Host implements Lifecycle {
    */
   protected findAgain(p: Task, program: Program, request: ExecRequest): number {
     if (program.module) return 0
+    // A thread can arrive before the module, even after somebody has replaced the file.
+    if (this.image.vouched.hasModule(program.id)) return this.waitFor(p, program)
     const isInImage = program.id < this.image.entries.length
     const start = this.startOf(p, request, [request.executable])
     const errno = isInImage ? 0 : this.finder.find(p, start)

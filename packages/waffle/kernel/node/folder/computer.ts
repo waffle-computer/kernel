@@ -135,7 +135,7 @@ export interface Computer {
   setMode(file: number, mode: number): number
   /** The bits that are taken from the mode of all that this process makes. */
   mask(): number
-  /** Nanoseconds or `TIME_NOW` for each date independently. */
+  /** Nanoseconds or `TIME_NOW` for each date independently. Given dates are exact only to about a quarter of a microsecond. */
   setTimes(file: number, atimeNs: bigint, mtimeNs: bigint): number
   mkdir(directory: number, name: string, mode: number): number
   rmdir(directory: number, name: string): number
