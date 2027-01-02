@@ -1,5 +1,6 @@
 /** A system with a process number 1. */
 import type { GraphicsSession } from "../../../browser/display/owner.ts"
+import type { NetworkEgress } from "../../../browser/net/outbound.ts"
 import type { BootOutcomeKind, PowerAction } from "../../../core/control/boot-types.ts"
 import type { ProcessExit } from "../../../proc/types.ts"
 import type { BootedTerminal, OpenTerminalOptions } from "./terminals.ts"
@@ -16,6 +17,8 @@ export interface BootOptions {
   readonly env?: Readonly<Record<string, string>>
   readonly console?: OpenTerminalOptions
   readonly graphics?: GraphicsSession
+  /** Every program in the system shares this access. Check each destination in `connect`. */
+  readonly networkEgress?: NetworkEgress
 }
 
 export interface BootedSystem {

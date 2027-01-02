@@ -43,7 +43,7 @@ specific to the operation.
 | `network().listenLocal()` with bytes, open files, pipes, the connecting image's generation and `graphicsEligible`                            | File modes of a local listener                                                           |
 | `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
-| Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
+| Programs share a command's or booted system's `networkEgress` for TCP and DNS. Its `connect` decides which destinations to allow. | Datagrams to other computers                                                             |
 | Installed programs: `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages and the option `memoryGroups` |
 | Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md), and `connect` for a port to each  |                                                                                          |
 | `sharedMemory.snapshot()`, and `sharedMemory.check()` [as an estimate](shared-memory.md#what-is-charged) |  |
