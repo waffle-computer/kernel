@@ -156,8 +156,7 @@ pub enum Profile {
     #[default]
     Ordinary,
     /// Non-threaded `wasm32-wasip1` module importing one shared `env.memory` with a maximum,
-    /// passive data segments and linear-memory atomics, with no `wasi.thread-spawn` or
-    /// `wasi_thread_start`.
+    /// passive data segments and linear-memory atomics, with no `wasi.thread-spawn`.
     SharedNonThreaded,
     /// A supervised fork image with the guarded initializer and both WASI roots.
     Threaded,
