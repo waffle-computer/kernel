@@ -1,5 +1,36 @@
 # @waffle-os/relay
 
+## 0.0.216
+
+### Patch Changes
+
+- d582188: A target takes an upload whole or hears a reset. When a program writes, closes and ends, the relay now delivers everything to a target that reads slowly, also after the program is gone. A target that reads slowly no longer counts as idle. An upload that breaks off, because of an abort, a lost page, the idle limit or a relay that stops before it has sent everything, ends with a TCP reset. Before, the target got a part of it and an ordinary end, and took the part for the whole. Update the server and the client together.
+- Updated dependencies [9cbaa3f]
+- Updated dependencies [e88bb28]
+- Updated dependencies [ae36816]
+- Updated dependencies [ae36816]
+- Updated dependencies [b26bb19]
+- Updated dependencies [ae36816]
+- Updated dependencies [f9057cb]
+- Updated dependencies [b66f772]
+- Updated dependencies [ae36816]
+- Updated dependencies [12f4d78]
+- Updated dependencies [b26bb19]
+- Updated dependencies [c95ee61]
+- Updated dependencies [64a1826]
+- Updated dependencies [2c3334f]
+- Updated dependencies [c14ed61]
+- Updated dependencies [4ac6dd9]
+- Updated dependencies [1ba6f8e]
+- Updated dependencies [0dd50d4]
+- Updated dependencies [eef4d86]
+- Updated dependencies [1f1e049]
+- Updated dependencies [87f9e88]
+- Updated dependencies [ae36816]
+- Updated dependencies [c95ee61]
+- Updated dependencies [6025e3f]
+  - @waffle-os/runtime@0.0.216
+
 ## 0.0.215
 
 ### Patch Changes
