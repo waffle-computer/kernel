@@ -2,7 +2,7 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::begin;
 use crate::commands::Name;
-use crate::ends::{dismiss, drop_from, end_process, finish_closing, put_descriptor};
+use crate::ends::{dismiss, drop_from, end_process, put_descriptor};
 use crate::jobs::{Request, free_job_blocks, place_there, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
@@ -33,9 +33,6 @@ pub extern "C" fn prepare_exec(caller: u32) -> Answer {
 }
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
 fn begin_program(me: Locked, process: &Process) {
-    // A Worker that was ended in the middle of this has taken the file from its descriptor, so the loop doesn't find it.
-    finish_closing(me, process);
-    me.savepoint();
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
         if place.get().is_some_and(Descriptor::closes_with_exec) {
@@ -118,6 +115,7 @@ pub extern "C" fn replace(
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
     me.savepoint();
+    crate::mappings::lifecycle::detach(me, row);
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
     if row.after().is(Job::None) {
@@ -126,6 +124,8 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     free_memory(me, home);
     count_as_first(me, row);
     me.set(row.first_left(), Left::Nobody);
+    // In this order, so that whoever looks without the lock always sees that a program is to come.
+    me.set(row.job(), after);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
@@ -133,7 +133,6 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.
     settle(me, row);
-    me.set(row.job(), after);
     place_there(me, home, row.after_in().get(), now);
 }
 

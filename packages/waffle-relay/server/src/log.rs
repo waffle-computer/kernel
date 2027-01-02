@@ -86,7 +86,8 @@ pub struct StreamEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     /// The code the relay ended the stream with: on WebSocket the close code minus 4000 for 4001
-    /// to 4004; on WebTransport the application code of its reset, 3 for a protocol violation.
+    /// to 4004; on WebTransport the application code of its reset, 3 for a protocol violation. A
+    /// target reset is 1 there, also when the stream ended in order and needed no reset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_code: Option<u16>,
     /// A UDP association's datagram tally, on its `close` event. `sentBytes` and `receivedBytes`

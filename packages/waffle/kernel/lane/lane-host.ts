@@ -33,6 +33,7 @@ import { answeredHere, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
+import { mappedFiles } from "../mapped-files.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { NumberedAdapter } from "./adapters.ts"
@@ -263,10 +264,9 @@ export class LaneHost extends Host {
       this.late = answer
       return WAITS
     }
-    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, {
-      note,
-      take: () => this.takeLate(),
-    })
+    const later = { note, take: () => this.takeLate() }
+    const files = mappedFiles(this.core)
+    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, later, files)
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -916,6 +916,10 @@ export class LaneHost extends Host {
   /** No program runs in this Worker. */
   protected override mustLeave(): boolean {
     return true
+  }
+  /** So none can come back to it either. A job that it gets is always for a program with an adapter. */
+  protected override takesBack(): boolean {
+    return false
   }
   forkCall(): never {
     return this.enter()

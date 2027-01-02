@@ -1198,6 +1198,9 @@ test("the kernel's core is built again when anything has changed that its build 
   const scripts = importClosure(["packages/waffle/scripts/build-kernel-files.ts"])
   expect(scripts.filter((path) => !inputs.includes(path))).toEqual([])
   expect(inputs).toContain("crates/kernel/core/src/lib.rs")
+  for (const path of ["Cargo.lock", "Cargo.toml", "src/main.rs", "src/merge.rs"])
+    expect(inputs).toContain(`crates/kernel/exchange/${path}`)
+  expect(inputs).toContain("packages/waffle/kernel/shared-memory/exchange/contract.ts")
   expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
   expect(inputs.filter((path) => !isSelected("kernel_core", path))).toEqual([])
   for (const filter of consumerFilters)
@@ -2013,6 +2016,9 @@ test("each check of the job for the kernel's core runs in one of its parts, afte
     "cargo clippy --locked --workspace -- -D warnings",
     "cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check",
     "cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings",
+    "cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check",
+    "cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings",
+    "cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml",
   ])
     expect(formatAndLint).toContain(command)
   // The simulator makes builds of its own. Saved by it, the cache would lack those of the other parts.
@@ -2042,7 +2048,7 @@ function usesSimulator(paths: readonly string[]): boolean {
   return importClosure(files).includes("tools/waffle-sim/program.ts")
 }
 test("a part of the job for the kernel's core installs the simulator before the tests that use it, and only for them", () => {
-  expect(usesSimulator(["tests/kernel/page"])).toBe(true)
+  expect(usesSimulator(["tests/sim/main.ts"])).toBe(true)
   for (const part of ["calls", "programs", "simulator"]) {
     const runs = kernelCoreSteps
       .filter((step) => isInPart(step, part))

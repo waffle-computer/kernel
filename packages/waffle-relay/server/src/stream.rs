@@ -7,6 +7,14 @@
 //!    `connectTimeoutMs`, while any carrier input ends the open as a protocol error.
 //! 2. **Open.** [`Pump`] relays bytes under the credit ledger until graceful close or a reset.
 //!
+//! What the target sent before its end reaches the client before that end does. A write the target
+//! refuses ends only the upload: the pump drops it and reads the target to its end under the
+//! client's credit, and only then ends the stream as a target reset. A client that only writes
+//! never learns of the refusal, because it gets no credit for more. So the pump looks for the
+//! target's end without credit too, and once the client has returned none for [`DRAIN`] it ends the
+//! stream where it stands. The idle limit, shutdown and the loss of the client end the stream at
+//! once.
+//!
 //! A [`Carrier`] supplies only what differs between WebSocket messages and WebTransport byte
 //! streams: how input frames arrive, how a reply and a frame are written, and the bytes in front of
 //! a DATA payload. Everything the ledger proves lives here once.
@@ -33,9 +41,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::AsyncWrite;
 #[cfg(target_os = "linux")]
 use tokio::io::Interest;
+use tokio::io::{AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::Sleep;
 use tokio_util::sync::WaitForCancellationFutureOwned;
@@ -468,16 +476,22 @@ impl Upload {
 pub struct Inbox {
     pub state: FlowState,
     upload: Upload,
+    /// Once the target takes no more: the payload it refused, which is charged and dropped.
+    refused: Option<u64>,
     /// Payload arrived since the pump last looked, which resets the idle timer.
     active: bool,
+    /// Credit arrived since the pump last looked.
+    credited: bool,
 }
 
 impl Inbox {
     fn new(state: FlowState) -> Inbox {
         Inbox {
             upload: Upload::new(state.receive_window as usize),
+            refused: None,
             state,
             active: false,
+            credited: false,
         }
     }
 
@@ -501,8 +515,17 @@ impl Inbox {
 
     /// Stores payload of a frame [`Self::data_start`] charged.
     pub fn data(&mut self, payload: &[u8]) {
-        self.upload.append(payload);
         self.active = true;
+        match &mut self.refused {
+            Some(refused) => *refused += payload.len() as u64,
+            None => self.upload.append(payload),
+        }
+    }
+
+    /// Frees the store. What it held, and what still arrives, is never credited.
+    fn close_upload(&mut self) {
+        self.refused = Some(self.upload.len as u64);
+        self.upload = Upload::new(0);
     }
 
     pub fn fin(&mut self) -> Result<(), End> {
@@ -510,8 +533,37 @@ impl Inbox {
     }
 
     pub fn credit(&mut self, credit: u32) -> Result<(), End> {
+        self.credited = true;
         self.state.apply_credit(credit).map_err(|_| PROTOCOL)
     }
+
+    /// Upload bytes admitted for the target and not written yet.
+    fn held(&self) -> u64 {
+        match self.refused {
+            Some(_) => 0,
+            None => self.state.queued(),
+        }
+    }
+}
+
+/// The target's half of its connection, as far as the relay has read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reading {
+    Open,
+    Fin,
+    Reset,
+}
+
+/// The relay's half of the target connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writing {
+    Open,
+    /// The whole upload was written, then the relay's FIN.
+    Shut,
+    /// The target takes no more. `after_fin` when its own half had ended before it reset.
+    Reset {
+        after_fin: bool,
+    },
 }
 
 enum Step {
@@ -522,7 +574,8 @@ enum Step {
     UploadShut,
     TargetRead(Bytes),
     TargetEof,
-    TargetFailed,
+    TargetReadFailed,
+    TargetWriteFailed(io::Error),
     Idle,
     DrainExpired,
     Shutdown,
@@ -542,8 +595,8 @@ pub struct Pump<'a, C: Carrier> {
     /// capacity, shared with the last frame split from it until the carrier drops that frame.
     read_buffer: BytesMut,
     flushing: bool,
-    target_eof: bool,
-    upload_shut: bool,
+    reading: Reading,
+    writing: Writing,
     target_read: u64,
     turn: usize,
     idle_timeout: Option<Duration>,
@@ -571,8 +624,8 @@ impl<'a, C: Carrier> Pump<'a, C> {
             pending: None,
             read_buffer: BytesMut::new(),
             flushing: false,
-            target_eof: false,
-            upload_shut: false,
+            reading: Reading::Open,
+            writing: Writing::Open,
             target_read: 0,
             turn: 0,
             idle: idle_timeout.map(|timeout| Box::pin(tokio::time::sleep(timeout))),
@@ -591,9 +644,22 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 return end;
             }
             self.publish();
-            if self.inbox.state.drained() && self.upload_shut && !self.flushing {
-                return End::Fin;
+            if let Some(end) = self.ended() {
+                return end;
             }
+        }
+    }
+
+    /// How the stream ended, once the last frame has left the relay. After a reset, whatever the
+    /// target sent before it was read and handed on first.
+    fn ended(&self) -> Option<End> {
+        if self.flushing || self.has_frame() {
+            return None;
+        }
+        match (self.reading, self.writing) {
+            (Reading::Reset, _) | (Reading::Fin, Writing::Reset { .. }) => Some(TARGET_RESET),
+            (Reading::Fin, Writing::Shut) if self.inbox.state.drained() => Some(End::Fin),
+            _ => None,
         }
     }
 
@@ -655,7 +721,12 @@ impl<'a, C: Carrier> Pump<'a, C> {
 
     fn has_frame(&self) -> bool {
         let state = &self.inbox.state;
-        state.due_credit() > 0 || self.pending.is_some() || (self.target_eof && !state.local_fin)
+        state.due_credit() > 0 || self.pending.is_some() || self.owes_fin()
+    }
+
+    /// The target's FIN was read and its frame is not handed yet.
+    fn owes_fin(&self) -> bool {
+        self.reading == Reading::Fin && !self.inbox.state.local_fin
     }
 
     /// Takes the next frame and records its handoff in the ledger.
@@ -677,26 +748,29 @@ impl<'a, C: Carrier> Pump<'a, C> {
 
     /// Writes queued upload bytes, then half-closes the target after the client's FIN.
     fn poll_target_write(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
+        if self.writing != Writing::Open {
+            return Poll::Pending;
+        }
         if self.target_written > 0 {
             return self.poll_written(cx, self.target_written);
         }
         if self.inbox.upload.len == 0 {
-            if !self.inbox.state.remote_fin || self.upload_shut {
+            if !self.inbox.state.remote_fin {
                 return Poll::Pending;
             }
             let shut = ready!(Pin::new(&mut self.target).poll_shutdown(cx));
-            return Poll::Ready(shut.map_or(Step::TargetFailed, |()| Step::UploadShut));
+            return Poll::Ready(shut.map_or_else(Step::TargetWriteFailed, |()| Step::UploadShut));
         }
         loop {
-            if ready!(self.target.poll_write_ready(cx)).is_err() {
-                return Poll::Ready(Step::TargetFailed);
+            if let Err(error) = ready!(self.target.poll_write_ready(cx)) {
+                return Poll::Ready(Step::TargetWriteFailed(error));
             }
             let (first, second) = self.inbox.upload.slices();
             let slices = [IoSlice::new(first), IoSlice::new(second)];
             match self.target.try_write_vectored(&slices) {
                 Ok(written) => return self.poll_written(cx, written),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(_) => return Poll::Ready(Step::TargetFailed),
+                Err(error) => return Poll::Ready(Step::TargetWriteFailed(error)),
             }
         }
     }
@@ -708,7 +782,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 self.target_written = written;
                 return Poll::Pending;
             }
-            Poll::Ready(Err(_)) => return Poll::Ready(Step::TargetFailed),
+            Poll::Ready(Err(error)) => return Poll::Ready(Step::TargetWriteFailed(error)),
             Poll::Ready(Ok(())) => {}
         }
         self.target_written = 0;
@@ -722,16 +796,16 @@ impl<'a, C: Carrier> Pump<'a, C> {
         if self.pending.is_some() {
             return Poll::Pending;
         }
-        if self.target_eof || self.inbox.state.local_fin || credit == 0 {
+        if self.reading != Reading::Open || credit == 0 {
             // No read can follow until credit returns: a stalled stream keeps no read buffer.
             self.read_buffer = BytesMut::new();
-            return Poll::Pending;
+            return self.poll_target_end(cx);
         }
         let limit = credit.min(MAX_DATA_BYTES as u64) as usize;
         loop {
             match self.target.poll_read_ready(cx) {
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(_)) => return Poll::Ready(Step::TargetFailed),
+                Poll::Ready(Err(_)) => return Poll::Ready(Step::TargetReadFailed),
                 Poll::Pending => {
                     // Nothing to read: an idle stream keeps no read buffer.
                     self.read_buffer = BytesMut::new();
@@ -758,9 +832,27 @@ impl<'a, C: Carrier> Pump<'a, C> {
                     return Poll::Ready(Step::TargetRead(self.read_buffer.split().freeze()));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.read_buffer.clear(),
-                Err(_) => return Poll::Ready(Step::TargetFailed),
+                Err(_) => return Poll::Ready(Step::TargetReadFailed),
             }
         }
+    }
+
+    /// Looks for the target's end without credit, and so without taking payload. Only a refused
+    /// write calls for it. Nothing more arrives behind one, so payload that is there waits for the
+    /// client's credit and not for the target.
+    fn poll_target_end(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
+        if self.reading != Reading::Open || !self.refused() {
+            return Poll::Pending;
+        }
+        match ready!(self.target.poll_peek(cx, &mut ReadBuf::new(&mut [0]))) {
+            Ok(0) => Poll::Ready(Step::TargetEof),
+            Ok(_) => Poll::Pending,
+            Err(_) => Poll::Ready(Step::TargetReadFailed),
+        }
+    }
+
+    fn refused(&self) -> bool {
+        matches!(self.writing, Writing::Reset { .. })
     }
 
     /// The largest DATA payload this stream can send: 64 KiB, or the client's whole send window
@@ -773,10 +865,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         match step {
             Step::Inbound(received) => {
                 received?;
-                if std::mem::take(&mut self.inbox.active) {
-                    self.activity();
-                }
-                self.start_drain();
+                self.restart_timers();
                 Ok(())
             }
             Step::Flushed => Ok(()),
@@ -787,7 +876,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 Ok(())
             }
             Step::UploadShut => {
-                self.upload_shut = true;
+                self.writing = Writing::Shut;
                 Ok(())
             }
             Step::TargetRead(frame) => {
@@ -796,14 +885,57 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 Ok(())
             }
             Step::TargetEof => {
-                self.target_eof = true;
+                self.reading = self.end_of_file();
                 Ok(())
             }
-            Step::TargetFailed => Err(TARGET_RESET),
+            Step::TargetReadFailed => {
+                self.reading = Reading::Reset;
+                Ok(())
+            }
+            Step::TargetWriteFailed(error) => {
+                self.upload_failed(error);
+                Ok(())
+            }
             Step::Idle => Err(IDLE_TIMEOUT),
+            Step::DrainExpired if self.refused() => Err(TARGET_RESET),
             Step::DrainExpired => Err(DRAIN_EXPIRED),
             Step::Shutdown => Err(SHUTDOWN),
         }
+    }
+
+    /// What the end of the target's bytes means. A socket reports its reset once. When a write has
+    /// taken that report, the reads behind it end with a plain end of file.
+    fn end_of_file(&self) -> Reading {
+        match self.writing {
+            Writing::Reset { after_fin: false } => Reading::Reset,
+            _ => Reading::Fin,
+        }
+    }
+
+    /// Gives up the upload and leaves the target's half to be read to its end. A reset behind the
+    /// target's own FIN is a broken pipe; any other is not. The socket's own report, when the
+    /// failed call left it there, says more than the call's error. From here on the client has
+    /// [`DRAIN`] to return credit, and again after each credit.
+    fn upload_failed(&mut self, error: io::Error) {
+        let cause = self.target.take_error().ok().flatten().unwrap_or(error);
+        self.writing = Writing::Reset {
+            after_fin: cause.kind() == io::ErrorKind::BrokenPipe,
+        };
+        self.target_written = 0;
+        self.inbox.close_upload();
+        self.restart_drain();
+    }
+
+    /// What input does to the timers: payload is activity, and after a refusal each credit gives the
+    /// client the drain time again.
+    fn restart_timers(&mut self) {
+        if std::mem::take(&mut self.inbox.active) {
+            self.activity();
+        }
+        if std::mem::take(&mut self.inbox.credited) && self.refused() {
+            self.restart_drain();
+        }
+        self.start_drain();
     }
 
     fn activity(&mut self) {
@@ -817,8 +949,12 @@ impl<'a, C: Carrier> Pump<'a, C> {
     fn start_drain(&mut self) {
         let state = &self.inbox.state;
         if self.drain.is_none() && state.local_fin && state.remote_fin {
-            self.drain = Some(Box::pin(tokio::time::sleep(DRAIN)));
+            self.restart_drain();
         }
+    }
+
+    fn restart_drain(&mut self) {
+        self.drain = Some(Box::pin(tokio::time::sleep(DRAIN)));
     }
 
     fn publish(&self) {
@@ -827,7 +963,8 @@ impl<'a, C: Carrier> Pump<'a, C> {
         let set = |counter: &std::sync::atomic::AtomicU64, value: u64| {
             counter.store(value, Ordering::Relaxed);
         };
-        set(&counters.to_target, state.queued());
+        set(&counters.to_target, self.inbox.held());
+        set(&counters.refused, self.inbox.refused.unwrap_or(0));
         set(&counters.to_client, state.handed - state.credit_applied);
         let buffered = self
             .pending

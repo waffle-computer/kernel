@@ -5,17 +5,18 @@ use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::put_descriptor;
 use crate::fifos;
-use crate::held::{hold, make_way};
+use crate::held::{hold_always, make_way};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::mappings::access as mapped;
 use crate::names::is_any_dying;
 use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
 use crate::proc;
 use crate::reopen::reopen;
 use crate::room::{before_reuse, with_room};
+use crate::sockets::unix_socket;
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
-use crate::writes::{empty, empty_far};
 use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
@@ -32,6 +33,7 @@ use ground::tables::area::Side;
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Process;
+use ground::tables::sockets::Network;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
 use ground::word::Named;
@@ -111,6 +113,7 @@ pub fn open(
     given: Given,
     wanted: Wanted,
 ) -> Result<Opened, Refusal> {
+    mapped::begin_step(me.area());
     let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
@@ -243,10 +246,12 @@ impl Opening {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
-                    if me.worker == Owner::PAGE {
-                        empty_far(edit, inode, ms, Some(me.process));
-                    } else {
-                        left = empty(edit, inode, ms, Some(me.process));
+                    left = u32::from(mapped::empty(edit, me, inode, ms)?);
+                    // The rest takes steps of its own, as for a file that is mapped over several parts. The page may not wait between them,
+                    // and makes the whole call again instead. Each time that would leave a descriptor. It can open such a file without
+                    // this, and then `truncate` it.
+                    if left != 0 && me.worker == Owner::PAGE {
+                        return Err(Errno::EFBIG.into());
                     }
                 }
                 (inode, name)
@@ -335,7 +340,7 @@ impl Opening {
             return Ok(Opened::At(fd));
         }
         make_way(*edit, me);
-        hold(*edit, me, to);
+        hold_always(*edit, me.thread, to);
         Ok(Opened::TooLong(fd))
     }
 }
@@ -362,7 +367,7 @@ pub fn fill(
 /// in a register, so this finds it once more.
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "each of them is one register")]
-fn open_known(
+pub fn open_known(
     edit: Edit,
     process: &'static Process,
     fd: Fd,
@@ -814,7 +819,7 @@ fn replace(
     closes_with_exec: bool,
 ) -> Result<(), Refusal> {
     let descriptor = |fd: Fd| process.fds().at(fd.index());
-    lock::with(outside, worker, |locked| {
+    let is_there = lock::with(outside, worker, |locked| {
         let next = match Fd::from_program(from) {
             None => None,
             Some(from) => {
@@ -822,12 +827,19 @@ fn replace(
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
-        if next.is_none() && descriptor(place).is(None) {
-            return Err(Errno::EBADF.into());
+        let old = descriptor(place).get();
+        if next.is_none() && old.is_none() {
+            return Err(Refusal::from(Errno::EBADF));
         }
+        let is_there = old.is_some_and(|old| old.file().row().kind().is(FileKind::Folder));
         put_descriptor(locked, process, descriptor(place), next);
-        Ok(())
-    })
+        Ok(is_there)
+    })?;
+    // A socket can close files of the computer that wait in its messages. As on Linux nobody hears what the computer says of those.
+    if !is_there {
+        worker.area().close_errno().put(0);
+    }
+    Ok(())
 }
 /// One reference less to an open file.
 #[derive(Clone, Copy)]
@@ -856,6 +868,10 @@ impl Dropped {
     pub fn of(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
         if row.refs().get() > 1 {
+            // Those that are left may all be messages, and `ends::drop_file` looks for that.
+            if !Network::sockets_passed().is(0) && unix_socket(file).is_some() {
+                return Err(Refusal::NotHere);
+            }
             return Ok(Dropped { file, last: None });
         }
         if !is_stored(row.kind().get()) || !row.watches().is(0) {

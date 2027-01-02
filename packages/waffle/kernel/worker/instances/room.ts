@@ -164,9 +164,15 @@ export class Room {
       return error
     }
   }
-  /** The same when another Worker starts it, which gets the instance there. */
-  toBecomeElsewhere(p: Task, program: Program, caller: Task, at: Waiting): number {
-    const attempt = this.noted(() => this.refusalElsewhere(p, program))
+  /** The same when another Worker starts it, which gets the instance there. `keepBack` answers why too little can stay here for it. */
+  toBecomeElsewhere(
+    p: Task,
+    program: Program,
+    caller: Task,
+    at: Waiting,
+    keepBack: () => unknown,
+  ): number {
+    const attempt = this.noted(() => this.refusalElsewhere(p, program) ?? keepBack())
     return this.answered(program, this.budget.room(caller, at, attempt))
   }
   /** The same without waiting. Nobody could tell `p` there that the engine has none, so where that may be, the answer is no. */

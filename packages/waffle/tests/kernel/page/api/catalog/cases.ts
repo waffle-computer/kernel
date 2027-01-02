@@ -14,6 +14,7 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { until as eventually } from "../life/tools.ts"
 import { openBeside } from "../life/in-page.ts"
+import { PATIENT } from "../patience.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
 const TOOL_URL = "/tool.wasm"
@@ -66,7 +67,9 @@ async function* piecesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8
   const reader = body.getReader()
   for (let next = await reader.read(); !next.done; next = await reader.read()) yield next.value
 }
-export const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
+export const saved = (name: string): RuntimeOptions => ({
+  filesystem: { storage: "opfs", name, ...PATIENT },
+})
 /** It comes from its URL. */
 const linked = (more: object = {}): ProgramPackage => ({
   name: "linked",

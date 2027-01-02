@@ -25,6 +25,7 @@ const reachOf = (origin: Origin, name: string, reach: Partial<Reach>): Reach => 
   origin,
   client: new OpfsClient(name),
   answer: () => Promise.resolve(),
+  lacks: nothing,
   breaks: nothing,
   deletes: nothing,
   refused: nothing,
@@ -127,4 +128,17 @@ test("a tab remembers nothing of a disk Worker that it has replaced", () => {
   const tab = tabWithDisk()
   tab.isRefused("ended", true)
   expect(tab.isRefusedByChance).toBeUndefined()
+})
+
+test("in Firefox the folder stays the same through a clear, and a file from before it isn't found", async () => {
+  const origin = new Origin()
+  const storage = storageOf(reachOf(origin, "disk", { isFirefox: true })) as SiteStorage
+  const old = await storage.getDirectory()
+  const file = (await old.getFileHandle(FILE, { create: true })) as Openable
+  origin.clearKeepingLocks()
+  const fresh = await storage.getDirectory()
+  expect(await old.isSameEntry(fresh)).toBe(true)
+  await fresh.getFileHandle("new", { create: true })
+  expect(await Array.fromAsync(old.keys())).toEqual(["new"])
+  await expect(file.createSyncAccessHandle()).rejects.toMatchObject({ name: "NotFoundError" })
 })

@@ -201,6 +201,11 @@ impl Events {
     pub fn of(self, ready: Ready) -> Ready {
         ready.within(Ready::from_bits(self.0 | Events::ALWAYS))
     }
+    /// Whether it wants to hear when this is so from now on.
+    #[inline(always)]
+    pub fn hears(self, news: Ready) -> bool {
+        self.is_any() && self.of(news).is_any()
+    }
 }
 
 // `eventfd`

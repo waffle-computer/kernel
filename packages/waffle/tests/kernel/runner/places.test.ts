@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fetchedSource } from "./places.ts"
+import { fetchedArchive, fetchedSource } from "./places.ts"
 
 const SOURCE = "int main(void) { return 0; }"
 const sha256 = new Bun.CryptoHasher("sha256").update(SOURCE).digest("hex")
@@ -80,4 +80,25 @@ test("a damaged cache entry fails verification before any new request", async ()
   expect(source.requests()).toBe(1)
   expect(source.pauses).toEqual([])
   expect(await readdir(source.cache)).toEqual([])
+})
+
+test("runs that unpack the same archive at once all get its files, and leave nothing else", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "kernel-trees-"))
+  try {
+    const packed = join(folder, "library.tar.gz")
+    await Bun.write(join(folder, "library/main.c"), SOURCE)
+    await Bun.$`tar -czf ${packed} -C ${folder} library`.quiet()
+    const hash = new Bun.CryptoHasher("sha256").update(await Bun.file(packed).bytes()).digest("hex")
+    const [cache, trees] = [join(folder, "cache"), join(folder, "trees")]
+    await Bun.write(join(cache, `${hash}-library.tar.gz`), Bun.file(packed))
+    const archive = { url: "http://127.0.0.1:1/library.tar.gz", sha256: hash }
+    const all = await Promise.all(
+      Array.from({ length: 4 }, () => fetchedArchive(archive, { cache, trees })),
+    )
+    expect(all).toEqual(Array(4).fill(join(trees, hash)))
+    expect(await Bun.file(join(trees, hash, "main.c")).text()).toBe(SOURCE)
+    expect(await readdir(trees)).toEqual([hash])
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
 })

@@ -6,6 +6,7 @@ import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import type { MappedPrograms } from "../../../kernel/shared-memory/entry/contract.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { AT_CWD } from "../world.ts"
@@ -40,6 +41,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_filestat_get"],
   [WASI, "path_filestat_get"],
   [WASI, "fd_filestat_set_size"],
+  [WASI, "fd_allocate"],
   [WASI, "path_rename"],
   [WASI, "path_unlink_file"],
   [WASI, "path_create_directory"],
@@ -70,7 +72,6 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "signal_pending"],
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
-  [PROC, "pipe"],
   [PROC, "waitid"],
   [PROC, "prlimit"],
   [PROC, "signal"],
@@ -181,6 +182,8 @@ export class Program {
     promised: boolean | (() => Promise<void>) = false,
     /** To so many pages its memory can grow. */
     most = pages,
+    /** For files that somebody has mapped. */
+    mapped?: MappedPrograms,
   ) {
     const { world } = h
     const { calls } = world
@@ -193,7 +196,7 @@ export class Program {
     if (!(core instanceof RustCore)) throw new Error("missing program bridge")
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }
-    this.place = makePlace({ wanted, outside }, world.calls, placement, core, given)
+    this.place = makePlace({ wanted, outside }, world.calls, placement, core, given, mapped)
     this.place.guest.bind(this.place.memory!)
   }
   /** Where its paths begin: a descriptor, or the working directory. */
@@ -262,9 +265,6 @@ export class Program {
       if (error instanceof Asleep) return undefined
       throw error
     }
-  }
-  pipeWithoutFlags(): number | undefined {
-    return this.call(PROC, "pipe", OUT)
   }
   pipe(flags = 0): number | undefined {
     return this.call(PROC, "pipe2", OUT, flags)
@@ -474,6 +474,9 @@ export class Program {
   }
   resize(fd: number, size: number): number | undefined {
     return this.call(WASI, "fd_filestat_set_size", fd, BigInt(size))
+  }
+  allocate(fd: number, offset: number, length: number): number | undefined {
+    return this.call(WASI, "fd_allocate", fd, BigInt(offset), BigInt(length))
   }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, this.listAt, this.pieces, OUT)

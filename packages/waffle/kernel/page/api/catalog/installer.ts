@@ -64,10 +64,27 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
+      const {
+        files,
+        image,
+        bring,
+        placeCopies,
+        offerBytes,
+        packedProblem,
+        compileAhead,
+        openLanes,
+      } = started
       const users = new Users(started)
       const places = new Places(files.inRust.placesOf(files), image)
-      const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
+      const forKernel = {
+        image,
+        bring,
+        placeCopies,
+        offerBytes,
+        packedProblem,
+        compileAhead,
+        openLanes,
+      }
       return { ...forKernel, remember: started.remember, later: page.later, places, users }
     })
     // Whoever installs something hears of a failed start.
@@ -225,6 +242,7 @@ export class Installer {
     collect: Collect,
   ): Promise<void> {
     const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
+    await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)

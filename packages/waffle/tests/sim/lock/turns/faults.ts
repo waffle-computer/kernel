@@ -30,6 +30,13 @@ const silentRecovery = fault(
 /** Beside the core: how everybody waits for the lock. */
 export const turnsHostFaults = [
   fault(
+    "retired-before-the-page-marks-it",
+    TurnProperty.STOPPED,
+    Source.OWNER,
+    "  awaitLock(): void {\n",
+    '  awaitLock(): void {\n    throw new Condemned("this Worker was told to stop")\n',
+  ),
+  fault(
     "wait-noted-in-two-steps",
     ALONE,
     WAIT,
@@ -90,8 +97,15 @@ export const turnsHostFaults = [
     "page-is-woken-and-tells-nobody-else",
     WOKEN,
     WAIT,
-    '  if (outcome === "ok") Atomics.notify(words, Head.LOCK, 1)\n',
-    "",
+    "Atomics.notify(words, Head.LOCK, 1)",
+    "void 0",
+  ),
+  fault(
+    "page-is-woken-and-leaves-the-new-holder-unmarked",
+    WOKEN,
+    WAIT,
+    'outcome === "ok" && noteWaiter(words) === NO_HOLDER',
+    'outcome === "ok" && Atomics.load(words, Head.LOCK) === NO_HOLDER',
   ),
   silentRecovery,
 ]

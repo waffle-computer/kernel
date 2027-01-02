@@ -6,12 +6,14 @@ import {
   MountField,
   MountState,
   FIRST_VOLUME,
+  MAX_VOLUMES,
   fileAt,
   isStaying,
   PAGE,
   PAGE_WORDS,
   DIRECT_PAGES,
   MapPage,
+  ModeFlag,
 } from "../../../kernel/tables/store.ts"
 import { HandleField as H } from "../core.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
@@ -19,9 +21,11 @@ import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { volumeIn, volumesOf, mountRow, hasOwnRoom } from "../../../kernel/tables/mounts.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
+import { mappedInodes } from "./mapped-files.ts"
 import { countOfMemory, hasFormerPages, type Tree } from "./names.ts"
 
-function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
+function openCounts(store: Tables, { freeHandles }: Lists, say: Say) {
+  const { w, at } = store
   const opens = new Map<number, number>()
   for (let h = 1; h < w[Head.HANDLE_HIGH]!; h++) {
     const ino = w[at.handle + h * H.WORDS]!
@@ -36,6 +40,7 @@ function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
         w[mountRow(volume) + MountField.ROOT]!,
         (opens.get(w[mountRow(volume) + MountField.ROOT]!) ?? 0) + 1,
       )
+  for (const ino of mappedInodes(store)) opens.set(ino, (opens.get(ino) ?? 0) + 1)
   return opens
 }
 
@@ -75,12 +80,14 @@ function checkLinks(
 function recount(
   store: Tables,
   maps: number,
+  memoryNames: number,
   used: Map<number, number>,
   { dirtyInodes }: Lists,
   say: Say,
 ): void {
   const { w, at } = store
-  const { inodes, slots: slotsUsed } = countOfMemory(store)
+  const { inodes, slots } = countOfMemory(store)
+  const slotsUsed = slots + memoryNames
   if (w[Head.MEMORY_INODES] !== inodes)
     say(`${w[Head.MEMORY_INODES]} inodes of files in memory counted, there are ${inodes}`)
   if (w[Head.MEMORY_SLOTS] !== slotsUsed)
@@ -90,7 +97,9 @@ function recount(
       `${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`,
     )
   // The first row counts the pages of all others, except of those that have their own room.
-  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume))
+  const common = volumesOf(w)
+    .filter((volume) => !hasOwnRoom(w, volume))
+    .concat(MAX_VOLUMES)
   used.set(
     FIRST_VOLUME,
     common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
@@ -141,7 +150,12 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
       if (page > 0 && volumeIn(w, at, ino) !== FIRST_VOLUME) maps++
       if (page > 0) for (let i = 0; i < PAGE_WORDS; i++) use(w[at.page + page * PAGE_WORDS + i]!, i)
     }
-    const from = (first: number) => (page: number, i: number) => own(page, ino, first + i)
+    const mayHaveMore = (w[r + I.MODE]! & ModeFlag.RESERVED) !== 0
+    const from = (first: number) => (page: number, i: number) => {
+      if (page !== 0 && first + i >= pages && !mayHaveMore)
+        say(`inode ${ino} has page ${first + i} past its end, and no mark for that`)
+      own(page, ino, first + i)
+    }
     map(w[r + I.INDIRECT]!, MapPage.FIRST, from(DIRECT_PAGES))
     map(w[r + I.DOUBLE]!, MapPage.MAPS, (middle, i) =>
       map(middle, MapPage.OTHERS - i, from(DIRECT_PAGES + (i + 1) * PAGE_WORDS)),
@@ -180,6 +194,6 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
     if (isDirectory || w[r + I.MODE]! >>> TYPE_SHIFT === FileType.LINK) continue
     checkMap(ino, r)
   }
-  recount(store, maps, used, lists, say)
+  recount(store, maps, tree.memoryNames, used, lists, say)
   return pagesSeen
 }

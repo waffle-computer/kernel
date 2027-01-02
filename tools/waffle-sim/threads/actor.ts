@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
 import type { ProgramGlobals } from "../program.ts"
+import { withoutFrames } from "../stacks.ts"
 import { Baton, CutOff, Ended, Over, type Timing } from "./baton.ts"
 import { type Loaded, loadCode, outsiderOf } from "./code.ts"
 import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
@@ -166,7 +167,8 @@ function tellOfItsEnd({ control, me }: ActorSetup): void {
 process.on("unhandledRejection", (error) => {
   if (!(error instanceof Over)) running?.fail(error)
 })
-self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
+/** Loads the code under test, and then runs one case after another for as long as the thread is there. */
+async function begin(data: ActorSetup): Promise<never> {
   watchCopies()
   guardNatives()
   process.on("exit", () => tellOfItsEnd(data))
@@ -178,5 +180,6 @@ self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
   const { names, boot } = await loadCode(code)
   const outsider = outsiderOf({ names, boot }, added)
   self.postMessage("ready")
-  void serve({ ...rest, memories: buffers, names, boot, outsider })
+  return serve({ ...rest, memories: buffers, names, boot, outsider })
 }
+self.onmessage = ({ data }: MessageEvent<ActorSetup>) => void withoutFrames(() => begin(data))

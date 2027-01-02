@@ -48,21 +48,11 @@ class TurnsWatch extends PairWatch {
   }
 }
 
-/** Says when this Worker hears that it was told to stop. */
-function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): SharedLock {
-  const asBefore = lock.onRetired
-  lock.chaos = atRisk
-  lock.onRetired = () => {
-    note(N.RETIRED)
-    return asBefore()
-  }
-  return lock
-}
 /** A change. It has no pauses in the middle but those of its accesses. */
 function oneChange(context: Context<TurnsPlan>): () => void {
   const { me, memories, wasm } = context
   const kernel = new WorkerInRust(memories[0]!, AT, me)
-  listened(kernel.mutex, context)
+  kernel.mutex.chaos = context.atRisk
   onlyWaits(kernel)
   const pair = new PairInRust(kernel, needed(wasm), FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
   return () => pair.change()
@@ -76,8 +66,9 @@ function work(context: Context<TurnsPlan>): void {
     try {
       changeOnce()
     } catch (error) {
-      if (error instanceof Condemned) return
-      throw error
+      if (!(error instanceof Condemned)) throw error
+      context.note(N.RETIRED)
+      return
     }
     if (writer) continue
     for (let rest = 0; rest < plan.rests; rest++) pause()

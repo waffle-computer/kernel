@@ -6,6 +6,7 @@ import type {
   GraphicsSession,
   RuntimeDisplay,
 } from "../../../../../browser/display/owner.ts"
+import { LocalOp, type LocalSocketEvent } from "../../../../../kernel/page/types/network.ts"
 import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { PageCases } from "../browser.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
@@ -162,6 +163,30 @@ async function peersOf({ runtime }: Place, work: () => Promise<unknown>): Promis
   } finally {
     await listener.close()
     listener.port.close()
+  }
+}
+/** The same: whether each program may use the card. */
+async function rightsOf(
+  { runtime }: Place,
+  work: () => Promise<unknown>,
+): Promise<(boolean | undefined)[]> {
+  const network = await runtime.network()
+  const { handle: directory, release } = await runtime.filesystem.directoryHandle("/tmp")
+  const credentials = { pid: 0, uid: 1000, gid: 1000 }
+  const { port, close } = await network.listenLocal({ directory, name: "service", credentials })
+  release()
+  const rights: (boolean | undefined)[] = []
+  port.onmessage = ({ data }: MessageEvent<LocalSocketEvent>) => {
+    if (data.op !== LocalOp.Accepted) return
+    rights.push(data.graphicsEligible)
+    port.postMessage({ op: LocalOp.Close, id: rights.length, client: data.client })
+  }
+  try {
+    await work()
+    return rights
+  } finally {
+    await close()
+    port.close()
   }
 }
 /** Counts Workers and timers around a runtime of its own. */
@@ -382,6 +407,16 @@ export const windowsCases: readonly PageCase[] = [
         const state = await Promise.race([program.result.then(() => "it is over"), "it runs"])
         await program.kill()
         return [isOver, isFree, state]
+      }),
+  },
+  {
+    name: "a service hears that a program may use the card, before it opens it and after exec",
+    right: [[true, true], [false]],
+    got: (place) =>
+      withCard(place, async ({ place: own, card }) => {
+        const may = await rightsOf(own, () => card("service", "exec", "service"))
+        const mayNot = await rightsOf(own, () => own.runtime.run(CARD, ["service"], { env: ENV }))
+        return [may, mayNot]
       }),
   },
   {

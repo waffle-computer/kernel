@@ -691,21 +691,21 @@ close after a list
 
 tell a Worker to stop that has a program
   stopped between: not compared
-  before: memory #637081f6, files #e2558e17, processes #3959e123, pipes #08b9f0f3, rest #232a2459
+  before: memory #637081f6, files #e2558e17, processes #97721dee, pipes #08b9f0f3, rest #232a2459
   after: calls #74df5a58, files #622f18ff, processes #23363f70, pipes #33464ec9, woken #e8e84046, rest #9335136b
   stopped before: files #0f137a7d, processes #43eb6b7d, pipes #ae76935e, rest #7084e31c
   stopped after: files #9d568f80, processes #1cb1ca1b, pipes #f6efe27b, rest #a70211a4
 
 bury a Worker that nobody has told to stop
   stopped between: not compared
-  before: memory #637081f6, files #e2558e17, processes #3959e123, pipes #08b9f0f3, rest #232a2459
+  before: memory #637081f6, files #e2558e17, processes #97721dee, pipes #08b9f0f3, rest #232a2459
   after: calls #ae7335aa, files #61013690, processes #50a0ee2f, pipes #ae76935e, woken #e8e84046, rest #5777372c
   stopped before: files #0f137a7d, processes #43eb6b7d, pipes #ae76935e, rest #7084e31c
   stopped after: rest #3ccf8c13
 
 bury a Worker that was told to stop
   stopped between: not compared
-  before: memory #637081f6, files #cf2f76c1, processes #d46202ff, pipes #33131f1e, rest #19a3f50c
+  before: memory #637081f6, files #cf2f76c1, processes #327a3fca, pipes #33131f1e, rest #19a3f50c
   after: calls #ae7335aa, files #ef444b93, processes #83315852, pipes #f6efe27b, woken #e8e84046, rest #c44223c1
   stopped before: files #9d568f80, processes #1cb1ca1b, pipes #f6efe27b, rest #a70211a4
   stopped after: rest #3ccf8c13
@@ -764,7 +764,7 @@ bury a Worker that had files and pages for itself
 
 give the number of a Worker to a new one
   stopped between: not compared
-  before: memory #637081f6, files #e2558e17, processes #3959e123, pipes #08b9f0f3, rest #232a2459
+  before: memory #637081f6, files #e2558e17, processes #97721dee, pipes #08b9f0f3, rest #232a2459
   after: calls #74df5a58, files #a0889887, processes #9aa6c958, pipes #ae76935e, woken #e8e84046, rest #5777372c
   stopped before: files #0f137a7d, processes #43eb6b7d, pipes #ae76935e, rest #7084e31c
   stopped after: processes #bf070012, rest #3ccf8c13
@@ -1740,12 +1740,14 @@ give away a process that needs a copy of any function
   after: calls #feb0be5c, processes #9533ad35, rest #12c17d0f
 
 give away a process to somebody who has its memory
-  before: processes #15079ae5
+  before: processes #737b7501
   after: calls #feb0be5c, processes #29371133, woken #faebc92d
+  stopped between 1: processes #15044dc4
 
 give away a process whose memory nobody else has
-  before: processes #ee5a495c
+  before: processes #4cce2378
   after: calls #feb0be5c, processes #8060332d, rest #12c17d0f
+  stopped between 1: processes #15044dc4
 
 give away a process whose program is a file
   before: files #69025cee, processes #f1736bcf, rest #13ad6913
@@ -1764,10 +1766,11 @@ give a copy of a process whose program is a file to somebody else
   after: calls #feb0be5c, processes #8060332d, rest #12c17d0f
 
 give a process whose program was a file to a certain Worker
-  before: files #69025cee, processes #119420f8, rest #13ad6913
+  before: files #69025cee, processes #d700496a, rest #13ad6913
   after: calls #74df5a58, files #857bd88a, processes #1b679418, woken #faebc92d, rest #6b53871d
 
 give a process to a certain Worker
+  before: processes #c56c2872
   after: calls #74df5a58, processes #cbb1d2f7, woken #faebc92d
 
 learn programs
@@ -1777,7 +1780,7 @@ learn programs
   stopped between 3: processes #9c812280
 
 take a process that was given to this Worker
-  before: files #a0feb631, processes #ab920760, rest #84354369
+  before: files #a0feb631, processes #dbc531da, rest #84354369
   after: calls #b4717018
 
 take the process that has waited longest
@@ -1809,7 +1812,7 @@ take one as a Worker that is busy
   after: calls #2b16ebf8, processes #53ec90ab, rest #0fa41d58
 
 finish a job
-  before: processes #7e74a9dc, pipes #6edb341b, rest #5d8d8dfb
+  before: processes #aea7d456, pipes #6edb341b, rest #5d8d8dfb
   after: calls #74df5a58, processes #643b589b, pipes #c8fc8ebe, rest #b87964df
 
 reserve blocks
@@ -1851,8 +1854,10 @@ another thread of a program that is a file
   after: calls #3116f56a, processes #dba2084d, rest #96f6c078
 
 another thread for a Worker that has nothing to do
-  before: processes #88e6e406
+  before: processes #e75abe22
   after: calls #3116f56a, processes #b1e50a68, woken #f6ebc2e1, rest #84354369
+  stopped between 1: processes #15044dc4
+  stopped between 2: processes #c6e9582c, rest #84354369
 
 another thread, made by the second
   before: memory #04ffd6dd, processes #f492368f, rest #84354369
@@ -1933,7 +1938,7 @@ the last thread leaves for a program that somebody can start
 
 the last thread leaves for a program that one Worker can start
   stopped between: not compared
-  before: memory #ee8595d2, files #c4482318, processes #b8f72be7, pipes #c1e037bb, rest #fa216e0f
+  before: memory #ee8595d2, files #c4482318, processes #7e635459, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #e669d96c, pipes #c840e46a, woken #faebc92d, rest #055f4c23
 
 the last thread leaves a program that was a file
@@ -1948,7 +1953,7 @@ begin a program in one of two threads of a program that was a file
 
 the last thread leaves for a program that gets signals
   stopped between: not compared
-  before: memory #2703dbe2, files #c4482318, processes #2b384549, pipes #c1e037bb, rest #fa216e0f
+  before: memory #2703dbe2, files #c4482318, processes #89ac1f65, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #faf246d8, processes #acad0ada, pipes #901e7e3a, rest #8ad6738a
 
 the last thread leaves for a program that was ended before
@@ -1986,12 +1991,12 @@ reserve pages until there are none left
 
 make a memory larger, up to its end
   stopped between: not compared
-  before: processes #8df90cde
+  before: processes #ec6ce6fa
   after: calls #aa0a209b, processes #3b58e5a7
 
 make a memory larger that another thread makes larger too
   stopped between: not compared
-  before: processes #8df90cde
+  before: processes #ec6ce6fa
   after: calls #451f227f, processes #e4622ecc
 
 what a Worker says about itself
@@ -2027,144 +2032,199 @@ ask all Workers for a memory
   after: calls #2f27d3ab, woken #e8e84046, rest #740aa40c
 
 a memory that this Worker has made
-  after: calls #64beb118, processes #8df90cde
-  stopped between 1: processes #070904da
-  stopped between 2: processes #6b649326
+  after: calls #64beb118, processes #ec6ce6fa
+  stopped between 1: processes #0800a2ef
+  stopped between 2: processes #657cdef6
+  stopped between 3: processes #6c5c313b
+  stopped between 4: processes #c9d86d42
+  stopped between 5: processes #017134be
 
 one memory too many
-  before: processes #1c78916c
+  before: processes #33586992
   after: calls #122baa56
 
 keep the first free memory
-  before: processes #0fa0867d
+  before: processes #acab39bb
   after: calls #439b1449, processes #30d02205
+  stopped between 1: processes #d353e5fe
 
 keep the memory that is best
-  before: processes #c9f3c875
+  before: processes #058df59f
   after: calls #9f2d53d9, processes #c3a86111
+  stopped between 1: processes #bcec2c9e
 
 keep the first memory, because it is best
-  before: processes #c9f3c875
+  before: processes #058df59f
   after: calls #439b1449, processes #30d02205
+  stopped between 1: processes #d353e5fe
 
 keep the memory that has to grow least
-  before: processes #c8cacc18
+  before: processes #65d57f56
   after: calls #f6e48097, processes #2027fc0d
+  stopped between 1: processes #bc2ef503
 
 keep a memory that is large enough before a larger one
-  before: processes #577355d7
+  before: processes #f47e0915
   after: calls #819427ed, processes #c3a86111
+  stopped between 1: processes #bcec2c9e
 
 keep no memory that will not do
-  before: processes #0fa0867d
+  before: processes #acab39bb
   after: calls #9f2d53d9, processes #c3a86111
+  stopped between 1: processes #bcec2c9e
 
 keep no memory that is lost
-  before: processes #ce490e8e
+  before: processes #6b53c1cc
   after: calls #9f2d53d9, processes #c3a86111
+  stopped between 1: processes #bcec2c9e
 
 keep no memory that this Worker has not
-  before: files #a0feb631, processes #8ab14e5e, rest #84354369
-  after: calls #66b23fb3, processes #0866ec2e
+  before: files #a0feb631, processes #e925287a, rest #84354369
+  after: calls #66b23fb3, processes #080b4edd
+  stopped between 1: processes #a41247d3
 
 keep room for a memory that nobody has made
-  after: calls #ffb3eb22, processes #92b18745
+  after: calls #ffb3eb22, processes #f1256161
+  stopped between 1: processes #93a9255a
+
+keep room for a memory in a Worker that is lost
+  before: files #a0feb631, processes #0653763f, rest #63c8a3f7
+  after: calls #39b94fad, processes #a8bc3beb
+  stopped before: files #3e8e7a8b, processes #14fdf602, rest #ee88acc5
+  stopped after: files #3e8e7a8b, processes #ff0ab1d0, rest #ee88acc5
 
 keep more than before, and less
-  after: calls #34225d98, processes #bc6e127e
-  stopped between 1: processes #0153a35f
-  stopped between 2: processes #9727364c
+  after: calls #34225d98, processes #1ae1ec9a
+  stopped between 1: processes #024b4174
+  stopped between 2: processes #5fc77d7b
+  stopped between 3: processes #981ed461
+  stopped between 4: processes #f59b1068
+  stopped between 5: processes #bd65b093
 
 keep more of a memory that is there
-  before: processes #c9798ce5
+  before: processes #27ed6701
   after: calls #6b7a5fd9, processes #30d02205
-  stopped between 1: processes #c7a5cbcc
+  stopped between 1: processes #d353e5fe
+  stopped between 2: processes #6a298fc5
+  stopped between 3: processes #c7a5cbcc
 
 keep a memory that is there in place of one that nobody has made
-  before: files #a0feb631, processes #4907466f, rest #84354369
+  before: files #a0feb631, processes #a71f833a, rest #84354369
   after: calls #6b0e083d, processes #fae5e1c8
-  stopped between 1: processes #73b23739
+  stopped between 1: processes #a283c3f9
+  stopped between 2: processes #bd90aae8
+  stopped between 3: processes #2189b1f2
+  stopped between 4: processes #44c45577
 
 keep one memory too many
-  before: processes #1c78916c
+  before: processes #33586992
   after: calls #50c63db3
 
 keep as much as all shared memories may have, and not more
-  before: processes #ba59d243
-  after: calls #d99cd80c, processes #c456e10d
+  before: processes #18720f0e
+  after: calls #d99cd80c, processes #03495780
+  stopped between 1: processes #fc8d230d
 
 keep as much as all programs may have, and not more
-  before: processes #8153e46b
-  after: calls #61317ae1, processes #c456e10d
+  before: processes #df6c2136
+  after: calls #61317ae1, processes #03495780
+  stopped between 1: processes #fc8d230d
 
 keep as much as the page allows, and not more
-  before: processes #74710603
-  after: calls #1f68812d, processes #09b0f018, rest #1a6b23d3
+  before: processes #d28942ce
+  after: calls #1f68812d, processes #48a3668b, rest #1a6b23d3
   stopped between 1: rest #f49d9ef1
   stopped between 2: rest #417222e3
-  stopped between 3: processes #0c8761c8, rest #417222e3
-  stopped between 4: processes #0c8761c8, rest #1a6b23d3
+  stopped between 3: processes #44bda3c8, rest #417222e3
+  stopped between 4: processes #4b79d83b, rest #417222e3
+  stopped between 5: processes #4b79d83b, rest #1a6b23d3
+  stopped between 6: processes #44bda3c8, rest #1a6b23d3
+  stopped between 7: processes #41e73218, rest #1a6b23d3
 
 keep a memory that is there when the page allows nothing
-  before: processes #c9798ce5, rest #dfd72c10
+  before: processes #27ed6701, rest #dfd72c10
   after: calls #2008918a, processes #30d02205
-  stopped between 1: processes #8a7e3e8a
+  stopped between 1: processes #2d020283
+  stopped between 2: processes #8a7e3e8a
+  stopped between 3: processes #d353e5fe
 
 make a memory that was kept, and begin there
-  before: processes #9d572784
+  before: processes #fbcb01a0
   after: calls #4147bee3, processes #0379477d
-  stopped between 1: processes #42e673b7
+  stopped between 1: processes #a283c3f9
+  stopped between 2: processes #e56a37b0
+  stopped between 3: processes #42e673b7
+  stopped between 4: processes #187d9541
 
 make and begin what nobody has kept
   after: calls #889b6d5e
 
 give up what was kept
-  before: files #a0feb631, processes #d67fab26, rest #84354369
+  before: files #a0feb631, processes #3497e7f1, rest #84354369
   after: calls #f3e8c649, processes #af63a40d
-  stopped between 1: processes #bf72d11f
+  stopped between 1: processes #9c06f8f6
+  stopped between 2: processes #5b79ca15
+  stopped between 3: processes #bf72d11f
 
 end with something that was kept
-  before: files #a0feb631, processes #256436ef, rest #84354369
+  before: files #a0feb631, processes #83d8110b, rest #84354369
   after: calls #47b7a56f, files #3e8e7a8b, processes #d03b5290, woken #faebc92d
   stopped between 1: files #3e8e7a8b, processes #712bbef4
-  stopped between 2: files #3e8e7a8b, processes #05f9ad30
+  stopped between 2: files #3e8e7a8b, processes #b3d127e9
 
 hand on what was kept
-  before: processes #2ec244e4
+  before: processes #8d361f00
   after: calls #4c1171f6, files #a0feb631, processes #661a1ba0, rest #84354369
-  stopped between 1: files #a0feb631, processes #8ca733f4, rest #84354369
-  stopped between 2: files #a0feb631, processes #86ce9fd6, rest #84354369
+  stopped between 1: processes #a283c3f9
+  stopped between 2: files #a0feb631, processes #2f2af7ed, rest #84354369
+  stopped between 3: files #a0feb631, processes #8ca733f4, rest #84354369
+  stopped between 4: files #a0feb631, processes #86ce9fd6, rest #84354369
+  stopped between 5: files #a0feb631, processes #295263cf, rest #84354369
 
 get a memory back, and need no other
-  before: files #a0feb631, processes #3faf22e0, rest #84354369
+  before: files #a0feb631, processes #9dc75fab, rest #84354369
   after: calls #24c86fb2, processes #10eec38b
+  stopped between 1: processes #a283c3f9
+  stopped between 2: processes #274a506b
 
 count a memory before it grows
-  before: processes #a2e11e42
+  before: processes #0154f85e
   after: calls #c624e1d4, processes #ff1efc81
-  stopped between 1: processes #8cc705ab
+  stopped between 1: processes #15044dc4
+  stopped between 2: processes #a1cb536f
+  stopped between 3: processes #8cc705ab
+  stopped between 4: processes #14234a45
 
 count a memory before it grows as large as was kept
-  before: processes #b8602668
+  before: processes #16d40084
   after: calls #bbc9d54c
-  stopped between 1: processes #52036230
+  stopped between 1: processes #a283c3f9
+  stopped between 2: processes #f4872629
+  stopped between 3: processes #52036230
 
 a memory did not grow
-  before: processes #e63ae615
+  before: processes #44aec031
   after: calls #96144cd2, processes #156ef658
-  stopped between 1: processes #36d584a8
+  stopped between 1: processes #15044dc4
+  stopped between 2: processes #4bd9d26c
+  stopped between 3: processes #36d584a8
+  stopped between 4: processes #2a73441c
 
 learn a memory
-  before: processes #c963b9e0
+  before: processes #27d793fc
   after: calls #74df5a58, processes #5b5e1bba
+  stopped between 1: processes #15044dc4
+  stopped between 2: processes #7062697e
 
 lend a memory to a child
-  before: files #a0feb631, processes #14c7acb4, rest #84354369
+  before: files #a0feb631, processes #733b86d0, rest #84354369
   after: calls #74df5a58, processes #e1477955
+  stopped between 1: processes #15044dc4
 
 give a memory back, as a thread
-  before: processes #a106e995, rest #84354369
+  before: processes #ff7ac3b1, rest #84354369
   after: calls #74df5a58, processes #64781712
+  stopped between 1: processes #15044dc4
 
 give back a memory that nobody has
   after: calls #74df5a58

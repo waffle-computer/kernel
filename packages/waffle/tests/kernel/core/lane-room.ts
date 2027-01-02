@@ -35,10 +35,10 @@ import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Domain, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
-import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Pages } from "../../../kernel/shared-memory/calls.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
@@ -52,11 +52,13 @@ import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { File } from "./mapping-pages/file.ts"
 import { mountProc } from "./outside.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
-import { makeFarApart } from "./programs.ts"
+import { makeFarApart, resize } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { nameForWasm } from "./replies.ts"
 import type { Site } from "./sim.ts"
 import { inet } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
@@ -102,7 +104,7 @@ const [BYTES, MODE] = [100, 0o666]
 const LONG_PIECE = AREA.STAGE_BYTES - 50
 /** Parts of that step that end in the second piece too. A long write into a file gets pages for the longer one, and all but the last ten bytes go out. */
 const [SHORT, IN_PAGES] = [LONG_PIECE + 10, LONG_PIECE + 20]
-const [LONG_FILE, FAR_APART] = ["/open/long", "/open/apart"]
+const [LONG_FILE, FAR_APART, SHARED] = ["/open/long", "/open/apart", "/open/shared"]
 const LONG_BYTES = 3 * AREA.STAGE_BYTES
 const RIGHTS = BigInt(RIGHT_READ | RIGHT_WRITE)
 const WASI = "wasi_snapshot_preview1"
@@ -117,10 +119,11 @@ const READ = `${WASI}.fd_read`
 /** The calls that look for something by its path, and a path that nobody follows without the lock. */
 const goesByPath = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
 const THROUGH_PROC = "/proc/self/cwd/a"
+/** Those of them that can empty a file which is mapped. */
+const TRUNCATE = `${FS}.path_truncate`
+const EMPTIES = [`${WASI}.path_open`, `${FS}.path_open_mode`, TRUNCATE]
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
-/** No open files go with a message yet, so nobody looks where they are. */
-const UNUSED = [`${NET}.recvmsg: argument 6`, `${NET}.sendmsg: argument 6`]
 /** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
@@ -147,10 +150,23 @@ const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST, IN_HALVES].concat(
 )
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
-const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
+const [NOT_HERE, NEEDS] = [BigInt(Answer.NOT_HERE) << 32n, BigInt(Answer.NEEDS) << 32n]
 /** A call that may be about a folder of the computer goes back to the import before it. Any other ends with an error, of either sign. */
 const isNotMade = (answer = 0): boolean =>
   answer === Answer.NOT_HERE || Math.abs(answer) === Errno.IO
+/** What the host says when `mapping_resize` has to come first, and what the kernel hears then. */
+const GAP = -1
+const Resize = { BEGIN: 1, READY: 3 } as const
+/** Whether a write finds a gap in front of it, and at which step. */
+enum Gap {
+  None,
+  First,
+  Later,
+}
+/** Only a file can have a gap, and a long write into one always goes by pages. */
+const GAP_WAYS = WAYS.filter(
+  ({ first, second, hasPages = false }) => hasPages || first + second <= AREA.STAGE_BYTES,
+)
 /** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
 const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
@@ -223,6 +239,8 @@ interface Right {
   readonly looks?: number
   /** How many of its waits end because somebody has woken it, and not by a signal. */
   readonly wakes?: number
+  /** It is made, and ends with this errno. */
+  readonly fails?: number
 }
 type Rights = Readonly<Record<string, Right | readonly Right[]>>
 /** Descriptors of what tells its reader something. The first one always does. */
@@ -293,6 +311,17 @@ class Room {
   private isInTheWay = false
   private hasLock = false
   private hasWaited = false
+  /** The next call finds its file mapped, and what it misses first is the part. */
+  private isMapped = false
+  private missesPart = false
+  private hadPart = false
+  /** The disk was asked once the call had the part. */
+  private asksAfterPart = false
+  /** The next write is behind the end of a file with mapped parts, and somebody has to get the room in front of it ready. */
+  private gap: Gap = Gap.None
+  private hasGap = false
+  /** Somebody makes the file shorter after the first step, so the gap is there only then. */
+  private isCut = false
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -333,9 +362,12 @@ class Room {
     this.apart = exports.apart as WebAssembly.Global<"i32">
     this.events = this.newEvents()
     this.sockets = this.newSockets()
-    const all = [this.file, this.free, this.directory, this.root]
+    const created = this.exports[`${FS}.memfd_create`]!(FIRST, 0, 0, OUT)
+    if (created !== 0) throw new Error(`memfd_create: ${created}`)
+    const memfd = this.view.getUint32(OUT, true)
+    const all = [this.file, this.free, this.directory, this.root, memfd]
     this.next = 1 + Math.max(...all, ...Object.values(this.events), ...Object.values(this.sockets))
-    this.rights = this.allRights()
+    this.rights = this.allRights(memfd)
     this.prepare()
   }
 
@@ -405,7 +437,8 @@ class Room {
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const made = (name: string) => this.core.kernel[`${WIDE}${name}`] as unknown as Made
+    const { kernel } = this.core
+    const made = (name: string) => kernel[nameForWasm(kernel, name)] as unknown as Made
     const [list, write, rest] = [made("list"), made("write"), made("rest")]
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
@@ -416,15 +449,30 @@ class Room {
         if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
         return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
       },
-      ask_disk: () => BigInt(-Errno.IO),
+      ask_disk: () => {
+        this.asksAfterPart = this.hadPart
+        return BigInt(-Errno.IO)
+      },
       read_nothing: () => 0n,
-      write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
-        isShort(fd, how) ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
+      mapping_resize: (_caller: number, _fd: number, action: number) => {
+        if (action === Resize.READY) this.hasGap = false
+        return action === Resize.BEGIN ? 1 : 0
+      },
+      write: (caller: number, fd: number, at: number, bytes: number, how: number) => {
+        if (this.hasGap) return NEEDS
+        if (this.isCut) {
+          this.isCut = false
+          this.hasGap = true
+          return BigInt(Math.ceil((bytes * 3) / 4))
+        }
+        return isShort(fd, how) ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how)
+      },
       take_pages: (_caller: number, fd: number, _at: number, bytes: number) =>
         this.way.hasPages && fd === this.file
           ? BigInt(Math.max(some(bytes), Math.min(bytes, IN_PAGES)))
           : NOT_HERE,
       write_pages: (_caller: number, _fd: number, _at: number, bytes: number) => {
+        if (this.hasGap) return NEEDS
         const gone = some(bytes)
         this.left = bytes - gone
         return BigInt(gone)
@@ -432,7 +480,10 @@ class Room {
       rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
     }
     return Object.fromEntries(
-      Object.entries(calls).map(([name, call]) => [WIDE + name, call as WebAssembly.ImportValue]),
+      Object.entries(calls).map(([name, call]) => [
+        nameForWasm(kernel, name),
+        call as WebAssembly.ImportValue,
+      ]),
     )
   }
 
@@ -486,21 +537,30 @@ class Room {
       ...Object.fromEntries(["wait", "wait_once", "wait_on"].map((name) => [name, wait])),
       ...Object.fromEntries(
         [
-          "may_sleep",
           "called",
           "over",
           "broken_pipe",
           "handles",
           "hands_on",
           "before_mask",
+          "file_wait",
           "alarm_is_set",
         ].map((name) => [name, () => 0]),
       ),
+      // A write that may not sleep ends before a gap that comes later, so it never asks for the room there.
+      may_sleep: () => Number(this.gap === Gap.Later),
       done_before: () => {
         const { done } = this
         this.done = 0
         return done
       },
+      file_need: () => (this.hasGap ? GAP : Number(this.missesPart)),
+      file_take: () => {
+        this.missesPart = false
+        this.hadPart = true
+        return 0
+      },
+      file_finish: () => {},
       now: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
@@ -523,7 +583,7 @@ class Room {
   private path(at: number, text: string): [at: number, bytes: number] {
     return [at, new TextEncoder().encodeInto(text, this.bytes.subarray(START + at)).written]
   }
-  private allRights(): Rights {
+  private allRights(memfd: number): Rights {
     const { file, directory, root } = this
     const { event, epoll, timer, watcher } = this.events
     const known = this.path(FIRST, "/open/a")
@@ -600,6 +660,8 @@ class Room {
       poll_oneoff: [{ args: poll }, { args: isOver }, { args: waits, wakes: 1 }],
     }
     const fs: Rights = {
+      memfd_create: { args: [...known, 0, OUT] },
+      fd_get_seals: { args: [memfd, OUT] },
       chdir: { args: folder, before: () => void this.path(THIRD, "/open") },
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
       fd_lock: {
@@ -637,7 +699,6 @@ class Room {
       ],
       itimer_get: { args: [REAL_TIMER, OUT] },
       itimer_set: { args: [REAL_TIMER, NUMBERS, OUT] },
-      pipe: { args: [OUT] },
       pipe2: { args: [OUT, 0] },
       ppoll: [
         { args: [...poll, NUMBERS + 8] },
@@ -686,6 +747,17 @@ class Room {
       exports[`${NET}.connect`]!(next, LISTENER, INET4_BYTES)
     }
     const onSocket = [datagrams, OptionLevel.SOCKET] as const
+    const files = [THIRD, 2] as const
+    const offer = (): void => {
+      this.view.setUint32(THIRD, this.file, true)
+      this.view.setUint32(THIRD + WORD, this.file, true)
+    }
+    const sendFiles = (): void => {
+      // An invalid receive leaves the previous control message queued.
+      this.receive(end)
+      offer()
+      exports[`${NET}.sendmsg`]!(other, ...bytes, 0, 0, ...files, OUT)
+    }
     return {
       accept4: { args: [listener, ...from, 0, OUT], before: connectOne },
       bind: { args: [next, FREE, INET4_BYTES], before: () => void open() },
@@ -702,12 +774,25 @@ class Room {
         { args: [end, ...bytes, ...from, OUT, NUMBERS], before: hear, told: 0 },
         { args: [shut, ...bytes, ...from, OUT, NUMBERS], told: 0 },
       ],
-      recvmsg: {
-        args: [datagrams, ...bytes, ...from, 0, 0, OUT, NUMBERS, INFO],
-        before: hearDatagram,
-      },
+      recvmsg: [
+        { args: [datagrams, ...bytes, ...from, 0, 0, OUT, NUMBERS, INFO], before: hearDatagram },
+        {
+          args: [end, ...bytes, ...from, ...files, OUT, NUMBERS, INFO],
+          before: sendFiles,
+          told: 0,
+        },
+      ],
       send: [{ args: [end, ...bytes, OUT], before: empty }, { args: [datagrams, ...bytes, OUT] }],
-      sendmsg: { args: [datagrams, ...bytes, PEER, INET4_BYTES, 0, 0, OUT] },
+      sendmsg: [
+        { args: [datagrams, ...bytes, PEER, INET4_BYTES, 0, 0, OUT] },
+        {
+          args: [end, ...bytes, 0, 0, ...files, OUT],
+          before: () => {
+            empty()
+            offer()
+          },
+        },
+      ],
       sendto: { args: [datagrams, ...bytes, PEER, INET4_BYTES, OUT] },
       setsockopt: { args: [...onSocket, SocketOption.REUSEADDR, NUMBERS, WORD] },
       socket: { args: [Domain.INET4, SocketType.STREAM, 0, OUT] },
@@ -737,9 +822,15 @@ class Room {
     this.numbers()
     const blocked = exports[`${PROC}.signal_mask`]!(MaskChange.Block, INFO, 0)
     const handles = exports[`${PROC}.signal`]!(Signal.INT, SignalMode.HANDLE)
-    if (locked || blocked || handles) this.errors.push(`to prepare: ${[locked, blocked, handles]}`)
     // A second child, because locks go with their process.
     endProcess(h.world.kernel, childOf(h, h.task).slot, 0)
+    // A program has the first part of this one mapped. That comes last: nobody forks while a mapping is made.
+    const shared = h.open(SHARED, { flags: Open.CREAT, write: true })
+    const sized = resize(h, shared, PAGE)
+    new File(h, shared, PAGE).run(Pages.Load)
+    h.world.five.close(shared)
+    const all = [locked, blocked, handles, sized]
+    if (all.some((errno) => errno !== 0)) this.errors.push(`to prepare: ${all}`)
   }
   /**
    * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is
@@ -787,6 +878,11 @@ class Room {
     this.done = this.behind
     this.wakes = wakes
     this.hasWaited = false
+    this.missesPart = this.isMapped
+    this.hasGap = this.gap === Gap.First
+    this.isCut = this.gap === Gap.Later
+    this.hadPart = false
+    this.asksAfterPart = false
     if (this.isInTheWay) this.keeper.take()
     this.hasLock = this.isInTheWay
     let answer: number | undefined
@@ -868,7 +964,9 @@ class Room {
     if (right.other) this.make(call, right, right.other)
     const answer = this.make(call, right)
     this.copied = []
-    if (isNotMade(answer)) this.errors.push(`${call} is not made`)
+    const { fails } = right
+    const isMade = fails === undefined ? !isNotMade(answer) : Math.abs(answer ?? 0) === fails
+    if (!isMade) this.errors.push(`${call} is not made`)
     for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
       this.now = `${call}: argument ${part.at}`
@@ -949,6 +1047,42 @@ class Room {
       if (!this.hasWaited) this.errors.push(`${address}: the call does not wait for the lock`)
     this.isInTheWay = false
   }
+  /**
+   * A call that has to empty a file which is mapped. The module takes the path once more when it has the part. The kernel knows that
+   * nobody has it, so it says the same again. That passes for a need of the disk, which brings nothing: the call ends with EIO, and the
+   * file stays as it is.
+   */
+  private withPart(call: string): void {
+    const { parts } = SHAPES.get(call)!
+    const { at, count } = parts.find(({ kind }) => kind === Kind.Input)!
+    // The size, or the flags.
+    const empties = call === TRUNCATE ? 0n : Open.TRUNC
+    const args = this.rightsOf(call)[0]!
+      .args.with(at, THIRD)
+      .with(count, SHARED.length)
+      .with(count + 1, empties)
+    const before = (): void => void this.path(THIRD, SHARED)
+    this.isMapped = true
+    for (const address of this.all(call, { args, before, fails: Errno.IO }))
+      // The module ends with EIO by itself when the kernel turns it down, and then it may not have looked at the path once more.
+      if (!this.asksAfterPart)
+        this.errors.push(`${address}: the call does not take the part and then ask the disk`)
+    this.isMapped = false
+  }
+  /** A write that goes on only when the room in front of it is ready. The module looks at its list once more for that. */
+  private *behindGap(call: string): Generator<string> {
+    const right = this.rightsOf(call)[0]!
+    for (const way of GAP_WAYS)
+      for (const gap of way.hasPages ? [Gap.First] : [Gap.First, Gap.Later]) {
+        this.way = way
+        this.gap = gap
+        yield* this.all(call, right)
+        yield* this.pieces(call, right)
+        this.make(call, right)
+        if (this.hasGap || this.isCut) this.errors.push(`${call} gets no room ready`)
+      }
+    this.gap = Gap.None
+  }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
   }
@@ -976,9 +1110,11 @@ class Room {
     }
     for (const call of WRITES) addresses.add(this.saved(call))
     for (const call of MESSAGES) this.inParts(call)
+    for (const call of WRITES) for (const address of this.behindGap(call)) addresses.add(address)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
     this.way = SHORT_WAY
+    for (const call of EMPTIES) this.withPart(call)
     mountProc(this.h.world.root)
     for (const call of calls.filter(goesByPath)) this.triedAgain(call)
     for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
@@ -1014,11 +1150,7 @@ const isCaught =
   async (f: Findings): Promise<void> => {
     const { strays, addresses } = await seenWith(limit)
     const missed = addresses.filter((address) => !strays.has(address)).toSorted()
-    f.equal(
-      "addresses that nobody has caught",
-      missed.join("; "),
-      but.concat(UNUSED).toSorted().join("; "),
-    )
+    f.equal("addresses that nobody has caught", missed.join("; "), but.toSorted().join("; "))
   }
 const cases: Cases = {
   "no address leads out of the room": async (f) => {

@@ -1,6 +1,6 @@
 /** Seals of memory files. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
 const cases: readonly Case[] = [
   {
@@ -138,4 +138,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map(notYet)
+export default cases.map((one) => (one.fails ? one : mapsFiles(one)))

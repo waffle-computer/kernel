@@ -63,7 +63,10 @@ import {
 import {
   preparationContract,
   preparedModuleSuffix,
+  storeNotesAddress,
   validatePreparation,
+  wafflifyIdentity,
+  type WafflifyOptions,
   type WafflifyProcessOperation,
   type PreparationRuntime,
   type ProcessProgram,
@@ -795,7 +798,7 @@ function preparingRuntime(): PreparationRuntime {
 }
 
 /** Installed runtime identity for recipe inputs and preparation cache keys. */
-export function runtimeBuildInputs() {
+export function runtimeBuildInputs(options: WafflifyOptions = {}) {
   const root = runtimeRoot()
   const { version, waffleHostInterface }: Record<string, unknown> = JSON.parse(
     readFileSync(resolve(root, "package.json"), "utf8"),
@@ -807,14 +810,12 @@ export function runtimeBuildInputs() {
       waffleHostInterface > 0,
     "package.json.waffleHostInterface must be a positive safe integer",
   )
-  const { prepared, rewriter } = preparingRuntime()
   return {
     root,
     version,
     waffleHostInterface,
     transformer: transformationProvenance(),
-    revision: prepared.WAFFLIFY_REVISION,
-    interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
+    ...wafflifyIdentity(preparingRuntime(), options),
   }
 }
 
@@ -858,10 +859,13 @@ export function createWafflifyPreparation(
   process: (
     bytes: Uint8Array,
     profile: Parameters<ProcessProgram>[1],
+    storeNotes?: number,
   ) => { readonly wasm: Uint8Array; readonly receipt: unknown },
+  options: WafflifyOptions = {},
 ): ProgramPreparation<WafflifyProcessOperation> {
-  return preparationContract(preparingRuntime, (bytes, profile) => {
-    const result = process(bytes, profile)
+  const storeNotes = storeNotesAddress(options.storeNotes)
+  const prepare: ProcessProgram = (bytes, profile) => {
+    const result = process(bytes, profile, storeNotes)
     const receipt = preparingRuntime().prepared.parsePreparedReceipt(result.receipt)
     const wasm = result.wasm
     return {
@@ -871,15 +875,17 @@ export function createWafflifyPreparation(
           : new Uint8Array(wasm),
       receipt,
     }
-  }).wafflifyPreparation
+  }
+  return preparationContract(preparingRuntime, prepare, { storeNotes }).wafflifyPreparation
 }
 
 /** Load the packaged Wasm compiler only when requested. */
-export async function loadWafflifyPreparation() {
-  const { loadWafflify }: { loadWafflify(): Promise<ProcessProgram> } = runtimeRequire()(
-    "./interrupt/wafflify-prepare.js",
-  )
-  return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
+export async function loadWafflifyPreparation(options: WafflifyOptions = {}) {
+  const storeNotes = storeNotesAddress(options.storeNotes)
+  const { loadWafflify }: { loadWafflify(url?: URL, notes?: number): Promise<ProcessProgram> } =
+    runtimeRequire()("./interrupt/wafflify-prepare.js")
+  const prepare = await loadWafflify(undefined, storeNotes)
+  return preparationContract(preparingRuntime, prepare, { storeNotes }).wafflifyPreparation
 }
 
 /** The tables that a program makes larger, found as the kernel finds them. */
@@ -1553,8 +1559,7 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "memfd_create",
   "fd_get_seals",
   "fd_add_seals",
-  "mmap_shared_attach",
-  "mmap_shared_detach",
+  "mmap_shared",
   "sem_attach",
   "sem_detach",
   "sem_wait",

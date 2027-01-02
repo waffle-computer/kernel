@@ -8,8 +8,10 @@ import { LOCK } from "./watch.ts"
 const TAKEN = 1
 const FREE = 0
 const LAST_INODE = 3
+const sequenceOf = (row: number): number => AT.inode + row * InodeField.WORDS + InodeField.SEQ
 const sequences = {
-  "of an inode": AT.inode + LAST_INODE * InodeField.WORDS + InodeField.SEQ,
+  "of an inode": sequenceOf(LAST_INODE),
+  "of a new inode that was put back": sequenceOf(LAST_INODE + 1),
   "of the names": Head.NAMES,
   "of moved names": Head.MOVED,
 }

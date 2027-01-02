@@ -151,3 +151,6 @@ class Booted {
     }
   }
 }
+
+// Every start needs its files, and this waits for one, see `machine.ts`.
+export { startMachine } from "../../own/machine.ts"

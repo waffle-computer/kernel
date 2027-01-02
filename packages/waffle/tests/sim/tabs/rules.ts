@@ -123,6 +123,7 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (tab.isRefusedByChance && RESTART.test(error.message))
       return this.excuse(Excuse.BROKEN_FILES, tab)
+    if (tab.isRefusedUnawares(error.message)) return this.excuse(Excuse.REFUSED_START, tab)
     const isTold =
       ((tab.hasClearBegun || tab.hasLostFiles) && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -334,6 +335,9 @@ export class Rules {
     this.within(Rule.SEES_PUBLISHED, tab, isBlind, LAG_MS, blind)
   }
 
+  get hasRefusedStart(): boolean {
+    return this.reached.has(Excuse.REFUSED_START)
+  }
   /** The trace says which tab it was, so a test can tell what has earned that. */
   private excuse(excuse: Excuse, tab: Tab): void {
     this.reach(excuse)
