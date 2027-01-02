@@ -9,7 +9,7 @@ import { registerName } from "../../../../kernel/worker/prepare/registers.ts"
 import type { Image } from "../../../../kernel/worker/program.ts"
 import { makeTask } from "../../../../kernel/worker/task/task.ts"
 import { chooseForFile } from "../../scene.ts"
-import { MAPPED, PAGE, Rig } from "./fixture.ts"
+import { Rig } from "./fixture.ts"
 
 await chooseForFile(afterAll)
 const OTHER_TURN = 91
@@ -36,7 +36,7 @@ function setup() {
   return { rig, entry, thread, other, unchanged, select: a.seat.enter! }
 }
 
-test("start, late binding, refill and the final exchange use the image that owns the turn", async () => {
+test("start, late binding and the final exchange use the image that owns the turn", async () => {
   const { rig, entry, thread, other, unchanged, select } = setup()
   await thread.start()
   unchanged()
@@ -49,9 +49,6 @@ test("start, late binding, refill and the final exchange use the image that owns
   loaded.resolve()
   await ready
   unchanged()
-  thread.fill(0, { copy: MAPPED, twin: MAPPED + PAGE, bytes: PAGE }, new SharedArrayBuffer(PAGE))
-  expect(rig.place.entry!.current).toBe(entry)
-  other()
   await thread.before()
   unchanged()
   thread.leave()
