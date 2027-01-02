@@ -5,7 +5,7 @@ use crate::turns::caller;
 use abi::layout::{Errno, area, shown, wire};
 use abi::{Failure, LED, ON_STAGE, REGISTERS};
 use core::arch::asm;
-use memory::{holds, start};
+use memory::{holds, is_ahead, start};
 
 /// All of the memory that this module sees is the program's, as far as the program counts it.
 #[cfg(not(feature = "lane"))]
@@ -48,6 +48,11 @@ mod memory {
         unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
         end <= size
     }
+    /// All of its memory is here, so nothing of it is anywhere else.
+    #[inline(always)]
+    pub fn is_ahead(_at: u32, _bytes: u32) -> bool {
+        false
+    }
 }
 /// The memory has the tables of the kernel, and the program's is only the room behind them. JavaScript copies there what a call
 /// names, to the place that this has in the window of the program's lane. So an address of the program is one in the window.
@@ -55,7 +60,7 @@ mod memory {
 /// The program writes the window at any time. Whatever it says, this is the only limit between it and the tables.
 #[cfg(feature = "lane")]
 mod memory {
-    use abi::layout::lane::WINDOW_BYTES;
+    use abi::layout::lane::{AHEAD_BYTES, WINDOW_BYTES};
     use core::arch::{asm, global_asm};
 
     // It can't change, and the sizes of the tables decide it. JavaScript gives no other number than where the room begins, and has
@@ -81,12 +86,21 @@ mod memory {
     pub fn holds(at: u32, bytes: u32) -> bool {
         at as u64 + bytes as u64 <= WINDOW_BYTES as u64
     }
+    /// Whether so many bytes from `at` on are among those that a program can send ahead of a call, because they don't fit into the
+    /// window. They have the addresses behind it. JavaScript has them, and looks whether the program has sent so many.
+    #[inline(always)]
+    pub fn is_ahead(at: u32, bytes: u32) -> bool {
+        bytes > 0
+            && at >= WINDOW_BYTES
+            && at as u64 + bytes as u64 <= (WINDOW_BYTES + AHEAD_BYTES) as u64
+    }
 }
 
 /// Some bytes that the program has named. They are in its memory, which never shrinks, so this holds for good. A place in it is a
 /// distance from its start, and one outside is a mistake of this module, which ends the program as a trap does.
 #[derive(Clone, Copy)]
-// Safety invariant: `bytes` bytes from `at` on are in the memory of the program, where `at` is an address as the program has it.
+// Safety invariant: `bytes` bytes from `at` on are in the memory of the program, where `at` is an address as the program has it. Or
+// they were sent ahead, and then only JavaScript gets them: `place` ends the program.
 pub struct Span {
     at: u32,
     bytes: u32,
@@ -106,6 +120,14 @@ impl Span {
         } else {
             None
         }
+    }
+    /// The same for bytes that only move, which the program can have sent ahead.
+    #[inline(always)]
+    pub(crate) fn of_moved(at: u32, bytes: u32) -> Option<Span> {
+        if is_ahead(at, bytes) {
+            return Some(Span { at, bytes });
+        }
+        Span::of(at, bytes)
     }
     /// Nothing for a pointer that is 0, with which a program says that it wants no answer there.
     #[inline(always)]
@@ -178,6 +200,9 @@ impl Span {
     #[inline(always)]
     pub fn place(self, bytes: u32) -> u32 {
         self.need(bytes);
+        if is_ahead(self.at, bytes) {
+            core::arch::wasm32::unreachable();
+        }
         start() + self.at
     }
     #[inline(always)]
@@ -709,5 +734,5 @@ fn piece(entry: Span) -> Option<Span> {
     if bytes == 0 {
         return Some(Span::NONE);
     }
-    Span::of(entry.word::<0>(), bytes)
+    Span::of_moved(entry.word::<0>(), bytes)
 }

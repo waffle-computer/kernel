@@ -208,16 +208,16 @@ type more than a line holds while the output is stopped
 
 type a key that lets go on
   fd_write → 0, 1
-  terminal 0: wanted 10 → none, flow stopped → none, taken 3 → 4, not shown yet "ab" → none, stopped before 2 bytes → none, a signal takes back 2 bytes, to column 0 of a line from 0 → none
+  terminal 0: wanted 5 → none, flow stopped → none, taken 3 → 4, not shown yet "ab" → none, stopped before 2 bytes → none, a signal takes back 2 bytes, to column 0 of a line from 0 → none
 
 type a key that lets go on, for somebody who waits
   fd_write → 0, 1
   wakes child 1 and Worker 2
-  terminal 0: wanted 200 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
+  terminal 0: wanted 100 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
 
 type any key after a stop
   fd_write → 0, 1
-  terminal 0: wanted 10 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, column none → 1, unfinished line none → "q", printed none → "q"
+  terminal 0: wanted 5 → none, flow stopped → none, taken 1 → 2, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none, column none → 1, unfinished line none → "q", printed none → "q"
 
 type a return when that is the interrupt
   fd_write → 0, 10
@@ -433,7 +433,7 @@ read the master when there is nothing
 
 read the master, and let somebody print
   fd_read → 0, 8000, 8000 bytes #3db767a1
-  terminal 0: wanted 224 → none, printed 28672 bytes #dda29325 → 20672 bytes #4d5fbf69
+  terminal 0: wanted 112 → none, printed 28672 bytes #dda29325 → 20672 bytes #4d5fbf69
   otherwise on Linux: its terminals have room for other numbers of bytes
     here:  fd_read → 0, 8000, 8000 bytes #3db767a1
     Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
@@ -473,10 +473,10 @@ print much
 print more than there is room for
   fd_write → waits
   root: now has begun on a terminal
-  terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 6000, writer none → 1, waits for room none → root
+  terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 3000, writer none → 1, waits for room none → root
   may stop with: terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d
   may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, writer none → 1
-  may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 6000, writer none → 1
+  may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 3000, writer none → 1
 
 print more than there is room for, without waiting
   fd_write → 0, 5000
@@ -496,7 +496,7 @@ print when it is full, without waiting
 print while it is stopped
   fd_write → waits
   root: now has begun on a terminal
-  terminal 0: wanted none → 10, writer none → 1, waits for room none → root
+  terminal 0: wanted none → 5, writer none → 1, waits for room none → root
 
 print while somebody else does
   fd_write → waits
@@ -558,7 +558,7 @@ set, and throw the input away
 
 set so that output that is stopped goes on
   tty_ioctl → 0
-  terminal 0: wanted 10 → none, flow stopped → none, iflag 062400 → 060400, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none
+  terminal 0: wanted 5 → none, flow stopped → none, iflag 062400 → 060400, stopped before 0 bytes → none, a signal takes back 0 bytes, to column 0 of a line from 0 → none
 
 set in the background
   tty_ioctl → waits
@@ -573,13 +573,11 @@ throw the input away
 
 throw the output away, for somebody who waits
   tty_ioctl → 0
-  terminal 0: wanted 224 → none, column 95 → none, printed 28672 bytes #dda29325 → none
-  may stop with: terminal 0: column 95 → none
+  terminal 0: wanted 112 → none, printed 28672 bytes #dda29325 → none
 
 throw both away
   tty_ioctl → 0
-  terminal 0: column 10 → none, printed "one\r\nhalfoutput" → none
-  may stop with: terminal 0: column 10 → none
+  terminal 0: printed "one\r\nhalfoutput" → none
 
 throw away what there is not
   tty_ioctl → EINVAL
@@ -613,19 +611,19 @@ type an interrupt when nobody has read what is printed
   fd_write → 0, 2
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4098, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
+  terminal 0: wanted 112 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4098, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
 
 type an interrupt behind keys whose echo has no room
   fd_write → 0, 6
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4102, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 1, unfinished line none → "c"
+  terminal 0: wanted 112 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4102, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 1, unfinished line none → "c"
 
 type an interrupt behind a quote, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
+  terminal 0: wanted 112 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
 
 type an interrupt behind a quoted key whose echo has no room
   fd_write → 0, 4
@@ -647,7 +645,7 @@ type an interrupt in raw mode, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 224 → none, column 4191 → 4194, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 3, to read none → "c"
+  terminal 0: wanted 112 → none, column 4191 → 4194, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 3, to read none → "c"
 
 type an interrupt behind more than a program has room for
   fd_write → 0, 1
@@ -662,7 +660,7 @@ set without a stop key when a call has stopped the output
 start the output that a call has stopped, for somebody who waits
   tty_ioctl → 0
   wakes child 1 and Worker 2
-  terminal 0: wanted 200 → none, flow held → none, not shown yet "echo" → none, stopped before 4 bytes → none, a signal takes back 4 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
+  terminal 0: wanted 100 → none, flow held → none, not shown yet "echo" → none, stopped before 4 bytes → none, a signal takes back 4 bytes, to column 0 of a line from 0 → none, waits for room child 1 → none
 
 start the output that a key has stopped, which changes nothing
   tty_ioctl → 0

@@ -45,6 +45,7 @@ export const EXIT = indexOf("proc_exit")
 /** What a handler does first: it takes the signal, or that would still be there afterwards. */
 export const CLAIM = indexOf("claim_signal")
 export const READ = indexOf("fd_read")
+export const EXEC = indexOf("exec")
 /** Has nothing to do with signals, so it doesn't ask by itself whether its program is stopped. */
 export const GROUP = indexOf("getpgid")
 

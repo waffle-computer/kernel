@@ -39,7 +39,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { Pages } from "../../../kernel/shared-memory/calls.ts"
-import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import { AHEAD_BYTES, WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
@@ -186,6 +186,7 @@ const addressesFor = (bytes: number): readonly number[] =>
   allOf(
     [0, 1].concat(
       upTo(WINDOW_BYTES, bytes),
+      upTo(WINDOW_BYTES + AHEAD_BYTES, bytes),
       around(HALF),
       around(EVERYTHING - START),
       upTo(EVERYTHING, bytes),
@@ -510,10 +511,15 @@ class Room {
     )
     return { ...others, pause: pause as WebAssembly.ImportValue }
   }
-  /** As in a Worker, where the bytes come from the window. It says nothing about addresses that are wrong. */
+  /**
+   * As in a Worker, where the bytes come from the window. It says nothing about addresses that are wrong. Those behind the window are
+   * of bytes that the program has sent ahead, and the Worker knows which ones there are. Here all of them are, outside of the memory.
+   */
   private stage(): Imports[string] {
     const named = (at: number, bytes: number): Uint8Array => {
       const [from, length] = [at >>> 0, bytes >>> 0]
+      if (from >= WINDOW_BYTES && from + length <= WINDOW_BYTES + AHEAD_BYTES)
+        return new Uint8Array(length)
       if (from + length > WINDOW_BYTES) this.stray(`${length} bytes at ${from} over the stage`)
       return this.bytes.subarray(START, START + WINDOW_BYTES).subarray(from, from + length)
     }
@@ -839,7 +845,8 @@ class Room {
   private numbers(): void {
     const { view } = this
     view.setBigUint64(NUMBERS, 1n, true)
-    view.setBigUint64(NUMBERS + 8, 0n, true)
+    // `struct itimerval` is the longest of them, and has all 32 bytes.
+    for (const at of [8, 16, 24]) view.setBigUint64(NUMBERS + at, 0n, true)
     for (const at of [NEXT, NEXT + 8]) view.setBigUint64(at, 0n, true)
     view.setBigUint64(INFO, SENT, true)
     view.setUint32(EVENT, Ready.In, true)
@@ -889,8 +896,8 @@ class Room {
     try {
       answer = this.exports[call]!(...args)
     } catch (error) {
-      // Without the limit an address may lie outside of all memory. The pause before it has told that.
-      if (!this.strays.has(this.now)) this.errors.push(`${call}(${args}): ${String(error)}`)
+      // The program ends, where the pause before it hasn't told of the address already.
+      this.stray(`${call}(${args}): ${String(error)}`)
     }
     this.letGo()
     this.forget()

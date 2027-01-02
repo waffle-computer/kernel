@@ -406,7 +406,6 @@ These calls behave differently from Linux:
 
 - `fallocate` takes no flags, because it calls `posix_fallocate`.
 - `renameat_with` isn't available. `tempfile`'s `persist_noclobber` makes a hard link and then removes the temporary name.
-- `ioctl_fionread` reports 0 for a regular file. It counts the waiting bytes in a pipe.
 - `statx`, `copy_file_range`, `sendfile` and extended attributes aren't available.
 
 Error numbers differ from Linux too. Compare with names such as
