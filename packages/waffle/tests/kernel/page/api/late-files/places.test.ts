@@ -8,6 +8,7 @@ import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
+import { aroundListing } from "../../after-look.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -104,6 +105,26 @@ test("looks at the same time all answer with what is there", async () => {
     ["/none/below", { directory: "/", missing: "none" }],
   ])
   expect(all).toEqual([wanted, wanted])
+})
+
+test("a directory added during a long listing is marked on the next look", async () => {
+  const { files, filesystem, beside } = await start()
+  await filesystem.writeFile("/lib/file", "x")
+  // The last directory already present comes in the second part.
+  for (let i = 0; i < 300; i++) expect(beside.system.link("/lib/file", `/lib/name-${i}`)).toBe(0)
+  expect(beside.system.mkdir("/lib/last")).toBe(0)
+  let parts = 0
+  aroundListing(files, (read) => {
+    const next = read()
+    if (++parts === 1) expect(beside.system.mkdir("/lib/later")).toBe(0)
+    return next
+  })
+  const places = new Places(files, () => ["/lib"])
+  await places.look()
+  expect(files.inRust.look("/lib/last/file")).toMatchObject({ canComeLater: true })
+  expect(files.inRust.look("/lib/later/file")).toMatchObject({ canComeLater: false })
+  await places.look()
+  expect(files.inRust.look("/lib/later/file")).toMatchObject({ canComeLater: true })
 })
 
 test("a prefix has its place where a link leads, and none when that is a file", async () => {

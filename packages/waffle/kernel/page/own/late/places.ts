@@ -16,6 +16,7 @@ import { Head } from "../../../tables/store.ts"
 import { nextTurn } from "../../../tables/sleep.ts"
 import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
+import { namesIn } from "../files/listing.ts"
 import { within } from "../files/paths.ts"
 import { isSameFile } from "../files/rights.ts"
 import { must, Steps } from "../files/steps.ts"
@@ -146,10 +147,8 @@ export class Places {
     return steps.using(must(handle, path), path, async () => {
       if (!isSameFile(await steps.statOpen(handle, path), seen)) return undefined
       const names: string[] = []
-      await steps.list(handle, path, (name, _ino, type) => {
-        if (type === FileType.DIR && name !== "." && name !== "..") names.push(name)
-        return true
-      })
+      for (const { name, type } of await namesIn(steps, handle, path))
+        if (type === FileType.DIR) names.push(name)
       return names
     })
   }
