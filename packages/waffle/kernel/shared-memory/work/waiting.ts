@@ -156,20 +156,28 @@ class Sleeper {
   }
 }
 
+/** A single mapping call can still be waiting when a sibling starts another. */
+export interface OperationWait {
+  readonly steps: Steps<number>
+  readonly sleeper: Sleeper
+}
+
+export interface WorkOwner {
+  operation: OperationWait | undefined
+}
+
 /** The import that runs an operation to its end. No signal ends it, and no handler runs in it:
  * the program would find a mapping that is half changed. */
 export function stepsImport(
   seat: Seat<Task>,
   placement: Pacing,
   host: Pick<WaitHost, "kernel" | "buffers">,
+  owner: () => WorkOwner,
   begin: Begin,
 ): BlockingImport {
-  const sleeper = new Sleeper(seat, placement, host)
-  let steps: Steps<number> | undefined
-
-  function advance(operation: Steps<number>): number {
+  function advance({ steps, sleeper }: OperationWait): number {
     for (;;) {
-      const next = operation.next()
+      const next = steps.next()
       if (next.done) return next.value
       if (sleeper.sleepsFor(next.value)) return BLOCK
     }
@@ -184,18 +192,21 @@ export function stepsImport(
     restart: Restart.DISK,
     interrupted: () => EINTR,
     call(a, b, c, d, e) {
-      const isNew = seat.deadline === NO_DEADLINE
-      if (isNew) {
-        sleeper.forget()
-        steps = begin(a, b, c, d, e)
+      const state = owner()
+      if (seat.deadline === NO_DEADLINE) {
+        state.operation = {
+          steps: begin(a, b, c, d, e),
+          sleeper: new Sleeper(seat, placement, host),
+        }
       }
-      if (!steps) throw new Error("No operation goes on in this call")
-      const refused = sleeper.over()
-      const answer = refused === NONE ? advance(steps) : end(steps, refused)
+      const { operation } = state
+      if (!operation) throw new Error("No operation goes on in this call")
+      const refused = operation.sleeper.over()
+      const answer = refused === NONE ? advance(operation) : end(operation.steps, refused)
       seat.deadline = answer === BLOCK ? BEGUN : NO_DEADLINE
       if (answer === BLOCK) return BLOCK
-      steps = undefined
-      sleeper.forget()
+      state.operation = undefined
+      operation.sleeper.forget()
       return answer
     },
   }

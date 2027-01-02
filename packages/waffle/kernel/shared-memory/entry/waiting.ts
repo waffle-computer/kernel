@@ -33,8 +33,13 @@ function park(host: Waiting, p: Task, wait: Pause): void {
 }
 
 /** Runs an operation where no program is in a call. */
-export async function finished<T>(host: Waiting, steps: Steps<T, Pause>): Promise<T> {
+export async function finished<T>(
+  host: Waiting,
+  steps: Steps<T, Pause>,
+  enter: Seat<Task>["enter"],
+): Promise<T> {
   for (;;) {
+    enter?.()
     const step = steps.next()
     if (step.done) return step.value
     await settled(host, step.value).catch(() => {})
@@ -47,13 +52,16 @@ export async function finishedAsleep(
   p: Task,
   steps: Steps<void, Pause>,
   { sleep, isOver }: { sleep(p: Task): Promise<void>; isOver(p: Task): boolean },
+  enter: Seat<Task>["enter"],
 ): Promise<boolean> {
-  for (let step = steps.next(); !step.done; step = steps.next()) {
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return true
     park(host, p, step.value)
     await sleep(p)
     if (isOver(p)) return false
+    enter?.()
   }
-  return true
 }
 
 /** An operation that a call has begun and could not finish at once. */
