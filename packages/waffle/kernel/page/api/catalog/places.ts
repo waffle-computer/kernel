@@ -23,6 +23,11 @@ interface Found {
   /** What its contents are to come from. Nothing when they are there. */
   readonly source: Int32Array | undefined
 }
+/** A load can consume the pending source before take verifies it. Only that same file counts. */
+interface Placement {
+  readonly contents: Contents
+  seen?: Pick<StoreStat, "ino" | "volume">
+}
 type Change = (found: Found) => number
 /** What this needs of the store. */
 export type PlaceFiles = Pick<
@@ -34,6 +39,7 @@ const NOTHING = 0
 export class Places {
   /** The programs of the system are the page's own files too, but no package may take their names. */
   private readonly taken: ReadonlySet<string>
+  private readonly placing = new Map<string, Placement>()
   constructor(
     private readonly files: PlaceFiles,
     image: SystemImage,
@@ -49,19 +55,33 @@ export class Places {
     if (this.taken.has(path)) throw conflict(path)
     let isNew = false
     await this.act(path, () => this.files.makeDirs(directoryOf(path)))
-    await this.at(path, ({ errno, isOurs }) => {
-      isNew ||= errno === -Errno.NOENT
-      return errno === 0 && !isOurs ? NOTHING : this.put(path, contents)
-    })
-    // Something else was there, or a program has put it there between the two steps.
-    if (!isAwaiting(await this.at(path), contents)) throw conflict(path)
-    return isNew
+    const placement: Placement = { contents }
+    this.placing.set(path, placement)
+    try {
+      await this.at(path, ({ errno, isOurs }) => {
+        isNew ||= errno === -Errno.NOENT
+        return errno === 0 && !isOurs ? NOTHING : this.put(path, contents)
+      })
+      const after = await this.at(path)
+      if (isAwaiting(after, contents)) return isNew
+      const { seen } = placement
+      if (after.isOurs && seen?.ino === after.stat.ino && seen.volume === after.stat.volume)
+        return isNew
+      throw conflict(path)
+    } finally {
+      this.placing.delete(path)
+    }
   }
   /** Gives a file that still awaits `from` other contents. Answers the file, or nothing when it is not ours any more. */
   async change(path: string, from: Contents, to: Contents): Promise<StoreStat | undefined> {
-    const before = await this.at(path, (found) =>
-      isAwaiting(found, from) ? this.put(path, to) : NOTHING,
-    )
+    const before = await this.at(path, (found) => {
+      if (!isAwaiting(found, from)) return NOTHING
+      const placing = this.placing.get(path)
+      if (placing?.contents === from)
+        placing.seen = { ino: found.stat.ino, volume: found.stat.volume }
+      return this.put(path, to)
+    })
+    if (!isAwaiting(before, from)) return undefined
     const after = await this.at(path)
     // A program may have removed it between the two steps, and then the page has just made a new one.
     if (!isAwaiting(after, to)) return undefined

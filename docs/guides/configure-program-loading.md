@@ -26,9 +26,12 @@ run while unrelated preloads continue. Preloading starts no process.
 After a failed preload, retry with `preload`. The original `ready` promise
 keeps its result.
 
-For a single program, [register a loader](run-a-wasi-program.md#register-bytes-directly)
-and set `preload: true` to request a background load. Use `onLoad` to follow
-its progress. A failed background load can retry on first use.
+Set `preload: true` on a [package entry](run-a-wasi-program.md#install-bytes-directly)
+to load and compile it in the background. If a command has started, Waffle gives it a
+chance to print first. An idle runtime can start loading right away. Neither installation
+nor `programs.ready` waits for this background work. The first start retries a failed
+load. For a separate installation, pass `onLoad(program, state)` to `installPrograms`
+to follow progress.
 
 ## Run an executable file
 
@@ -40,7 +43,7 @@ path registration. Unknown bytes go through normal admission. See
 
 ## Add programs after startup
 
-Pass a package or a selection such as `tools.pick("hello")` to
+Await installation before starting a command. Pass a package or a selection such as `tools.pick("hello")` to
 `runtime.programs.onDemand()` or `runtime.programs.preload()`. A selection
 includes its aliases. Adding the same definition again is safe. A second
 definition that claims the same path fails with `ProgramConflictError`.

@@ -169,7 +169,8 @@ class Search {
     try {
       listing = await Listing.open(this.folder, path)
     } catch (error) {
-      // It is gone by now, or another volume begins there.
+      // A private subtree says nothing about files in its siblings. The folder itself must still be readable.
+      if (path !== HERE && isErrno(error, Errno.EACCES)) return false
       if (isErrno(error, Errno.ENOENT, Errno.ENOTDIR, Errno.EXDEV)) return false
       throw error
     }

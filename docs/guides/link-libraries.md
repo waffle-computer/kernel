@@ -112,8 +112,7 @@ const { stdout } = await runtime.run("/usr/bin/adder", ["1+2+39"]);
 console.log(new TextDecoder().decode(stdout.bytes)); // 42
 ```
 
-`registerProgram(path, { source: linkedSource({ … }) })` works too. A `source` can also be the bytes
-themselves. For a second engine, install a second program with the same core and another library.
+You can also pass `adder` to [`installPrograms`](install-program-packages.md) after startup. For a second engine, install a second program with the same core and another library.
 
 ## Say what has to be called first
 

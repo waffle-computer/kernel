@@ -8,7 +8,6 @@ export {
   type InstallProgramsOptions,
   type PackageProgram,
   type ProgramCatalog,
-  type ProgramDefinition,
   type ProgramHandle,
   type ProgramInstallation,
   type ProgramLaunch,
