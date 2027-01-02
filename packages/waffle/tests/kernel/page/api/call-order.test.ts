@@ -167,3 +167,11 @@ test("boot checks a revoked session before claiming the runtime", async () => {
   await expect(boot(TOOL, { graphics })).rejects.toThrow("Revoked graphics session")
   expect(page.use.hasBegun).toBe(false)
 })
+test("boot gives back its gateway when the kernel refuses to start PID 1", async () => {
+  const world = begin(atOnce)
+  const close = mock(async () => {})
+  const open = async () => ({ number: 1, close })
+  const { boot } = bootOf(world.page, open, windowsOf(world.page).programs)
+  await finds(world, () => boot(TOOL, { networkEgress: {} }))
+  expect(close).toHaveBeenCalledTimes(1)
+})
