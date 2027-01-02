@@ -296,11 +296,10 @@ class NoInterpreter extends Error {
   }
 }
 async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
-  const [path] = entry.paths
-  await entry.payload.preload()
+  const program = await entry.payload.preload()
   // A script has nothing to compile.
-  if (entry.interpreter !== undefined || entry.payload.isCompiled) return
-  entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
+  if (entry.interpreter !== undefined || program === undefined) return
+  entry.compiling ??= compileAhead(program).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }
 /** Waits for all, and then fails if one did. */
