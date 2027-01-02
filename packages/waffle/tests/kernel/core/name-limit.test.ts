@@ -1,5 +1,6 @@
 /** A directory that has room for another name now must also have room after a fresh mount. */
 import { afterAll, expect, test } from "bun:test"
+import { Making } from "../../../kernel/core/making.ts"
 import type { NamesInRust } from "../../../kernel/core/disk/names.ts"
 import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -77,6 +78,24 @@ test("only changes that add a name to the full directory are refused", () => {
   expect(store.sync()).toBe(0)
   expect(check(store)).toEqual([])
   expect(checkDisk(store, disk)).toEqual([])
+})
+
+test("startup can use just one more sixteenth of the table", () => {
+  const { store } = mounted(full(), { ...SIZES, inodes: 512 })
+  const start = (i: number) => store.make({ kind: Making.LINK, path: path(i), target: "x" })
+  const reserve = (8 * 512) / 16
+  for (let i = 0; i < reserve; i++) expect(start(LIMIT + i)).toBe(0)
+  expect(start(LIMIT + reserve)).toBe(-Errno.NOSPC)
+  expect(store.sync()).toBe(0)
+})
+
+test("a memory mount can have more names than a saved directory", () => {
+  const { store } = mounted(new MemoryFile(), { ...SIZES, inodes: 4096 })
+  expect(store.mkdir("/many", 0o755)).toBe(0)
+  expect(store.make({ kind: Making.MOUNT, path: "/many", mode: 0o755, pages: SIZES.pages })).toBe(0)
+  expect(make(store, path(0))).toBe(0)
+  for (let i = 1; i <= LIMIT; i++) expect(store.link(path(0), path(i))).toBe(0)
+  expect(check(store)).toEqual([])
 })
 
 test("a thousand replacements at the limit need only a few rebuilds", () => {
