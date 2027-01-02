@@ -2,6 +2,7 @@
 import { Errno } from "../tables/layout.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
 import { ROOT_INO } from "../tables/files.ts"
+import { AREA } from "./area.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
 import { QuestionsInRust } from "./questions-in-rust.ts"
@@ -40,6 +41,12 @@ export class PageFilesInRust extends FilesInRust {
   }
   get lock(): SharedLock {
     return this.core.kernel.mutex
+  }
+  /** Read while readdir delivers ".". Computed directories have bounded cookies and no stored count. */
+  namesAtStart(handle: number): number {
+    if (this.rows.isComputed(this.rows.rowOf(handle))) return Infinity
+    const { view, withoutLock } = this.core
+    return view.getUint32(withoutLock.stage.byteOffset - AREA.STAGE + AREA.OUT, true)
   }
   /** A copy can be interrupted between taking its pages and committing them. */
   givePagesBack(): void {

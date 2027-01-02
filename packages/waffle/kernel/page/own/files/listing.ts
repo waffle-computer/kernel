@@ -5,12 +5,17 @@ export interface Listed {
   readonly ino: number
   readonly type: number
 }
-/** The names in an open directory, in the order in which they were made. `name` is only for an error, and the rest as in `Steps.list`. */
+/**
+ * Names in creation order. Each part is a separate step, so stop at the count from the first part.
+ * A program appending names between parts cannot extend the reading indefinitely.
+ */
 export async function namesIn(steps: Steps, handle: number, name: string): Promise<Listed[]> {
   const all: Listed[] = []
+  let limit = 0
   await steps.list(handle, name, (each, ino, type) => {
-    if (each !== "." && each !== "..") all.push({ name: each, ino, type })
-    return true
+    if (each === ".") limit = steps.files.inRust.namesAtStart(handle)
+    else if (each !== "..") all.push({ name: each, ino, type })
+    return all.length < limit
   })
   return all
 }

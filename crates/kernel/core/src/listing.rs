@@ -12,8 +12,9 @@ use crate::whole_path::TextBytes;
 use abi::layout::{Absent, Errno, FileKind, FileType, dentry_flag, dirent, mode_flag, store};
 use abi::{Answer, LongAnswer, Refusal};
 use core::arch::wasm32::v128;
+use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{EntryId, InodeId, Node, ProcId};
+use ground::ids::{EntryId, InodeId, Node, Owner, ProcId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::area::{Area, STAGE_BYTES, Side};
 use ground::tables::store::{Entry, Handle, Inode, NamePiece};
@@ -98,6 +99,11 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         bytes: 0,
         room,
     };
+    // Give the page the total under the same lock as the first part. It
+    // includes names on disk, but neither of the two dots.
+    if cookie == HERE && me.worker == Owner::PAGE {
+        me.area().reply().at(0).put(row.count().get() as i32);
+    }
     if cookie <= HERE && !list.add_dots(b".", directory, ABOVE) {
         return Ok(list.bytes as u64);
     }

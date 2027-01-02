@@ -108,8 +108,8 @@ export class Emptying {
     level.tries = 0
   }
   /**
-   * Reads the names of a directory, all in one step. New ones come behind the last one, so whoever goes on reading may never come to the
-   * end. Here they are for the next try, and so is a directory that nothing leads to now, because it can be back by then.
+   * Each try reads at most as many names as the directory held at the first part.
+   * New names beyond that count wait for the next try.
    */
   private async enter(handle: number, name: string): Promise<void> {
     if (REPLACED.has(-handle)) return
