@@ -75,6 +75,21 @@ the programs make their calls with the kernel's core, see [below](#simulate-a-vo
   or a volume that is nearly full.
 - `disk-turns` and its variants have three tabs that take the volume from each other. `disk-roots` has
   the two root records alone.
+- `disk-many-names` has two programs in folders whose names don't fit into memory together, in tables with 64 rows
+  for files. Names come and leave while the programs make, rename, link, list, watch and remove files and folders, keep
+  some open and mount a volume, and while the disk is late, is full or loses its power. A program can also end while it
+  waits. A model knows every name, and the order in which the names of a folder came. `rows-needed.ts` counts the rows
+  that a call needs beside those that others use. Only when they are too few, or when the disk is full and the call
+  needs room there, may the call fail for lack of room. It is enough that they were too few at some moment of the
+  call, because another one may make a row free before the answer. What another call needs at the same time, and what
+  is removed and not saved yet, counts only when the core lets this call ask no more. That is after 128 questions when
+  it asks for names, and after 64 questions of any kind when it asks for room. After each step `names-at-odds.ts`
+  looks at each folder that has a row. It asks of each name that the disk has there whether it is in memory or can
+  still come, and whether it leads to the same file, except for a name that is removed and not saved yet. It can't see
+  into a folder whose own row is away. What a power cut leaves is read with larger tables, and there all folders are
+  compared with the model, also in the order of their names.
+  `many-names-cases.ts` has folders at the limit of the rows, and calls with which more than one thing is wrong. What the
+  search leaves out is [below](#simulate-a-volume-with-the-core).
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 
@@ -428,8 +443,9 @@ A run that finds nothing says less there than the words "the core passes" would:
 ### Simulate a volume with the core
 
 The programs of the disk suites make their calls with the core, in a module that is built as the one for a
-page, with the part beside programs in it. Only the number of looks at a lock that is taken is smaller, as in
-all suites on the core. The disk Worker has an instance of that module too, as in a page, and the programs
+page, with the part beside programs in it. Only two numbers are smaller, as in all suites on the core: how often a
+call looks at a lock that is taken, and how often it asks for names before it gives up, which is 128 times here and
+4,096 times in a page. The disk Worker has an instance of that module too, as in a page, and the programs
 can have a turn each time it gives the lock back. Its files, its log and its tree are TypeScript, and so are
 most of the planted faults. `disk-roots` tests that code alone and has no core.
 
@@ -454,6 +470,11 @@ What these suites do not see:
 - Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
 - Files whose contents are not in the volume yet come from a list that the core makes, as the page's
   programs and time zones do. Nothing here has a pending file in one of its folders.
+- A program never waits for the disk in a thread of its own. Its call ends, and is made again after the answer. So
+  nobody checks how such a thread is woken, or how it ends there and another process gets its place.
+- The disk Worker never ends alone while the page goes on.
+- In `disk-many-names` nobody reads what a watch has heard, only that the watched file stays in memory. With 64 rows all
+  names of a folder leave in one hold of the lock, so nothing shows what happens between two holds.
 
 ### Run the simulator for hours
 
