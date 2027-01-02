@@ -2,9 +2,14 @@
 //! before the thread runs, as often as it asks.
 //!
 //! For each thread it is the first page that it has asked for: with that it gets on. Only a write that needs both of its ends keeps all
-//! that it has asked for. They are anybody's again with the next question of the thread, and when its call is over or waits for the
-//! page of the browser, also because a handler begins, the program stops or the thread ends. When there is no room but for them, a
-//! question of somebody else stays open, and whoever ends this wakes the disk Worker again.
+//! that it has asked for. They are anybody's again with the next question of the thread, also one for a save, and when its call is over or
+//! waits for the page of the browser, also because a handler begins, the program stops or the thread ends. When there is no room but for
+//! them, a question of somebody else stays open, and whoever ends this wakes the disk Worker again. The save of a mapped file looks for room
+//! again and again meanwhile. So no thread may keep pages while it waits for what somebody else has asked, or for a save, also when they
+//! come only during that wait.
+//!
+//! A step of the page can end while its question is still open. What the disk brings then stays until the page asks for something else. So the
+//! save doesn't rely on others alone: what finds no room for a while ends, and says that there is none.
 use super::WORD;
 use crate::calls::Caller;
 use crate::inodes::is_kept;
@@ -35,6 +40,14 @@ pub fn answer_over(slot: Slot) {
     // In this order. The disk Worker says that it waits, and then looks once more for what stays.
     if give_up_answer(slot) {
         wake_for_room();
+    }
+}
+/// The pages that stay for this thread, before it waits for something else in the same call. When the disk could bring nothing, none
+/// stay, and the page hears that from this answer when it makes its call again. So that one is left alone.
+#[inline(always)]
+pub fn pages_unneeded(slot: Slot) {
+    if slot.load().errno().is(0) {
+        answer_over(slot);
     }
 }
 /// The same for a thread whose wait ends, if it was for the disk. Its Worker may have been lost after it gave up its answer or asked for

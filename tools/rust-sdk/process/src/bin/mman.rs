@@ -134,57 +134,40 @@ fn test_regular_file() -> io::Result<()> {
     check_readonly(&file, payload)
 }
 
-fn test_memmap2_file_backed(
-    fd: libc::c_int,
-    payload: &[u8],
-    write_error: Option<libc::c_int>,
-) -> io::Result<()> {
+fn test_memmap2_file_backed(fd: libc::c_int, payload: &[u8]) -> io::Result<()> {
     assert_eq!(unsafe { libc::ftruncate(fd, WASM_PAGE as libc::off_t) }, 0);
     // SAFETY: Caller hands over an open, uniquely owned descriptor.
     let file = unsafe { File::from_raw_fd(fd) };
 
-    if let Some(expected) = write_error {
-        set_errno(0);
-        let err = unsafe { MmapMut::map_mut(&file) }.unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(expected));
-        assert_eq!(
-            unsafe { libc::pwrite(fd, payload.as_ptr().cast(), payload.len(), 0) },
-            payload.len() as libc::ssize_t,
-        );
-    } else {
+    if cfg!(target_feature = "atomics") {
         let mut writable = unsafe { MmapMut::map_mut(&file)? };
         writable[..payload.len()].copy_from_slice(payload);
         writable.advise(Advice::Sequential)?;
         check_pread(fd, payload);
         drop(writable);
         check_pread(fd, payload);
+    } else {
+        // Only a program with shared memory can map a file as shared.
+        let err = unsafe { MmapMut::map_mut(&file) }.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTSUP));
+        assert_eq!(
+            unsafe { libc::pwrite(fd, payload.as_ptr().cast(), payload.len(), 0) },
+            payload.len() as libc::ssize_t,
+        );
     }
 
     check_readonly(&file, payload)
 }
 
-fn test_memmap2_shared_files(mode: Option<&str>) -> io::Result<()> {
-    set_errno(0);
+fn test_memmap2_shared_files() -> io::Result<()> {
     let memfd = unsafe {
         libc::memfd_create(
             c"rust-memmap2".as_ptr(),
             libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
         )
     };
-    let write_error = match mode {
-        None => {
-            assert_eq!(memfd, -1);
-            assert_eq!(errno(), libc::ENOSYS);
-            Some(libc::ENOSYS)
-        }
-        Some("shared-files") => {
-            assert!(memfd >= 0);
-            let error = (!cfg!(target_feature = "atomics")).then_some(libc::ENOTSUP);
-            test_memmap2_file_backed(memfd, b"memmap2-memfd", error)?;
-            error
-        }
-        Some(other) => panic!("unknown mman case {other}"),
-    };
+    assert!(memfd >= 0);
+    test_memmap2_file_backed(memfd, b"memmap2-memfd")?;
 
     let shm_name: &CStr = c"/waffle-rust-memmap2-shm";
     let shm = unsafe {
@@ -195,7 +178,7 @@ fn test_memmap2_shared_files(mode: Option<&str>) -> io::Result<()> {
         )
     };
     assert!(shm >= 0);
-    let result = test_memmap2_file_backed(shm, b"memmap2-shm", write_error);
+    let result = test_memmap2_file_backed(shm, b"memmap2-shm");
     assert_eq!(unsafe { libc::shm_unlink(shm_name.as_ptr()) }, 0);
     result
 }
@@ -264,8 +247,7 @@ fn main() -> io::Result<()> {
     test_memmap2_anon()?;
     test_regular_file()?;
     test_ppoll_mkostemp_and_gettid();
-    let mode = std::env::args().nth(1);
-    test_memmap2_shared_files(mode.as_deref())?;
-    println!("mman {} ok", mode.as_deref().unwrap_or("ENOSYS"));
+    test_memmap2_shared_files()?;
+    println!("mman ok");
     Ok(())
 }

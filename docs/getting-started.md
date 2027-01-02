@@ -75,7 +75,7 @@ needs it. This example ends the session as soon as the command finishes.
 ## 4. Run a released program
 
 A [program release](program-release.md) has `grep`, Bash, Git, Python and others, already prepared.
-On 2027-01-01 this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@0.0.214`
+On 2027-01-02 this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@0.0.215`
 and `programs-v0.0.44`. [Match the two](reference/compatibility.md) when you use other versions.
 This module replaces the one from section 3.
 

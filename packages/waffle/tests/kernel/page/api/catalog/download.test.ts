@@ -1,7 +1,8 @@
 /** Programs that come from a URL, from a server that answers as badly as servers do. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import { piecesOf } from "../../../../../kernel/late/program-response.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import { downloadOf } from "../../../../../kernel/page/api/catalog/download.ts"
+import { download, downloadOf } from "../../../../../kernel/page/api/catalog/download.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -223,7 +224,7 @@ test.each([
   const pieces = [all.subarray(0, 12), all.subarray(12, 12), all.subarray(12, 30), all.subarray(30)]
   const headers: Record<string, string> = said === undefined ? {} : { "Content-Length": `${said}` }
   new Site(async (site) => new Response(site.body(pieces), { headers }))
-  const bytes = await downloadOf(URL_OF_TOOL)(new AbortController().signal)
+  const bytes = await download(downloadOf(URL_OF_TOOL), new AbortController().signal)
   expect(bytes).toEqual(all)
   expect(bytes.buffer.byteLength).toBe(all.length)
 })
@@ -242,3 +243,24 @@ test.each([
     expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
   },
 )
+
+test("one large response chunk is inspected in smaller views without copying its buffer", async () => {
+  const bytes = new Uint8Array(MIB + 1)
+  const reader = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array())
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  }).getReader()
+  const read = piecesOf(reader)
+  let size = 0
+  for (let piece = await read(); piece; piece = await read()) {
+    if (!piece.length) continue
+    expect(piece.buffer).toBe(bytes.buffer)
+    expect(piece.byteOffset).toBe(size)
+    expect(piece.length).toBeLessThan(bytes.length)
+    size += piece.length
+  }
+  expect(size).toBe(bytes.length)
+})

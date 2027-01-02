@@ -12,6 +12,7 @@ export interface MainProgram {
   /** `linux/NAME`, `libc/NAME` or `posix/NAME`. */
   readonly name: string
   readonly guest: Guest
+  /** Or a Worker that can map files, which a program without threads can need too. In Bun the new kernel has neither. */
   readonly needsThreads: boolean
   readonly argv: readonly string[]
   readonly env: Readonly<Record<string, string>>
@@ -39,9 +40,11 @@ const COMPARED = wordsOf(`
   libc-posix-spawn-exec s2a-sigchld-waitid s3-timers-sleep sigtimedwait-guest libc-device libc-sjlj
   s1b-signal-dispatch libc-fork-s2q libc-popen libc-fork-proc libc-fork-self libc-fork-limits
   libc-fork-start-command s2b-sigpipe libc-pty-parity procfs-comm procfs-fd-stat procfs-held-stat`)
+/** They have no threads, but they map files as shared. */
+const MAPPING = wordsOf("libc-mmap-shared")
 const THREADED = wordsOf(`
   libc-proc-threads thread-signal-mask thread-kill-signals close-visibility pipe-reads pipe-short-reads
-  pipe-unread-bytes libc-ppoll-threads tty-edge-events libc-mmap-shared`)
+  pipe-unread-bytes libc-ppoll-threads tty-edge-events`)
 
 /** Tests of the C library that need something else: a component, a network outside or a folder of the computer. */
 const NOT_OURS =
@@ -135,9 +138,10 @@ function ofPosix(name: string): MainProgram {
 
 export async function mainPrograms(): Promise<MainProgram[]> {
   const compared = COMPARED.map((name) => ofLinux(name, false))
+  const mapping = MAPPING.map((name) => ({ ...ofLinux(name, false), needsThreads: true }))
   const threaded = THREADED.map((name) => ofLinux(name, true))
   const posix = cNames(POSIX)
     .filter((name) => name.startsWith("posix-"))
     .map(ofPosix)
-  return compared.concat(threaded, await ofLibc(), posix)
+  return compared.concat(mapping, threaded, await ofLibc(), posix)
 }

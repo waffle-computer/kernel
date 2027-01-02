@@ -1,4 +1,5 @@
 //! What a socket says when `poll` or `epoll` asks, see `ready.rs` of this crate.
+use super::peers;
 use crate::pipes::{has_bytes, has_room, is_over, wait_for_room};
 use crate::ready::Lists;
 use abi::layout::{Domain, SocketState, SocketType};
@@ -52,7 +53,7 @@ fn takes_more(me: Locked, row: &Socket, is_mute: bool) -> bool {
 /// The pipe that the other side reads from. One that has shut down still hears of room in it.
 #[inline(always)]
 fn way_out(row: &Socket) -> Option<PipeId> {
-    row.peer().get()?.row().incoming().get()
+    peers::live(row)?.incoming().get()
 }
 /// The lists that are woken when that may have changed. One without a pipe has a list of its own.
 #[inline(always)]

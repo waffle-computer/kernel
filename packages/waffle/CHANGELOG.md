@@ -1,5 +1,37 @@
 # @waffle-os/runtime
 
+## 0.0.215
+
+### Patch Changes
+
+- 26ca124: A program whose upload another computer refuses gets the answer. The runtime used to end the whole connection as soon as a write to the other computer failed, so the page that a web server sends with a 413 was lost. Now the program can read the answer. If the connection breaks behind it, one `ECONNRESET` is pending, which a write, a read behind the last byte or `SO_ERROR` takes. If the answer ends well, the program reads the end. A write right after that can still succeed and is dropped. Once Waffle has closed its side of the socket, writes fail with `EPIPE`. When for ten seconds after the refusal no bytes come and the program makes no room for the next piece, the connection is reset. The program keeps what is in its socket then, and the rest of the answer is lost. A piece of up to 4,096 bytes needs room for all of it.
+- e53afdc: Some C, C++ and Rust programs that call `mmap`, even only for private memory, have to be built again. This is about programs that were built with Waffle's C library 0.4.20 to 0.4.37 and weren't prepared. They don't start any more: a shell says `Exec format error`, and a page gets `start-failed` with `ENOEXEC`. A message on the console names `mmap_shared_attach` or `mmap_shared_detach` of `runtime_fs`, two calls that the kernel no longer has. Build them with the new C library, or prepare them in their build. A prepared one that maps a file as shared and writable still gets `Function not implemented` from `mmap` until it is built with the new library. None of the programs in `programs-v0.0.44` is affected.
+- 6b79d47: When a slow browser doesn't say in time whether the workspace's file is still there, and the file finishes closing meanwhile, the runtime ends without an error. Until now it reported a possible loss, although everything was saved.
+- 9941d06: Waffle dates file changes a few milliseconds behind the computer's clock. This keeps browser clock rounding from making `make` warn that a new file is in the future or `find -mtime 0` miss a file just after `touch`.
+- e53afdc: Programs can send open files to each other over Unix stream sockets with `sendmsg` and `recvmsg`. `SO_PEERCRED` tells the user and the group that the other process had, and no longer always the default ones, and a client is told who called `listen`.
+- 9910fc0: Programs that run at the same time start faster when that happens again. A Worker kept at most 12 instances and 30 MiB of ended programs, which is room for three `bash`. Eight `bash` scripts at once made it throw most of them away and build them again. For ten to twenty seconds it may now keep more, but with the programs that run no more than what ran in it at the same time. Other programs that start take that room.
+- 3801b9f: The pinned Waffle libc is 0.4.38. Threaded C programs can now start a child with `__waffle_fork_call` without a continuation transform. Threads sleep when they have to wait for the allocator, and long `poll` and `select` lists use the heap. `iconv` supports Windows CP932 file names and reports `EILSEQ` when the target encoding lacks a character. After `ungetc` at the start of a file, `fflush` discards the pushed byte even though it returns an error.
+- e53afdc: Programs with shared memory can map files with `mmap(MAP_SHARED)`. Other processes see what they store there, `read` and `write` see the same bytes, and `msync` brings them to the disk. A file can get longer or shorter while it is mapped. A program prepared with `storeNotes` notes where it writes, so the kernel doesn't have to compare the whole mapping. Atomic instructions, mutexes and semaphores between processes need `storeNotes` too: without it an atomic instruction changes only the process's own copy.
+  
+  Changes in mapped files are saved together with the other changes, also when the page is closed. When the storage is nearly full, as much is saved as fits, and `msync` and `fsync` report `ENOSPC`.
+  
+  The page and its local services can read changed rectangles from a mapped file with `readRects`. A local service can also exchange open files and pipes with programs.
+- e53afdc: Unmounting a `tmpfs` fails with `EBUSY` while a program has one of its files mapped, also after the program has closed the file.
+- e53afdc: Add anonymous memory files and file seals to the Rust kernel. Programs can reserve space in sparse files with `posix_fallocate`. If the call runs out of space, the file keeps its previous length.
+- e53afdc: A program with an adapter can leave out the pointers for what `recv`, `recvfrom` and `recvmsg` have received, as the host ABI allows. Before, that filled the rest of its buffer, or of its list of descriptors, with bytes of earlier calls. With `MSG_WAITALL` and more than 64 KiB, such a call could also write over descriptors that had come, or stop too early.
+  
+  It can also leave out the pointer for the length of `send`, `sendto` and `sendmsg`. Before, such a call with more than 64 KiB could stop after the first 64 KiB, answer success and write the length to address 0 of the program.
+  
+  A signal handler of such a program can make calls of its own while another call waits. Before, what the last of them had written was written a second time when the waiting call ended, with other bytes.
+- 89b7dd1: Fix a spurious `ENOMEM` when two programs look up names in the same directory before the disk brings it back into memory.
+- e53afdc: `loadWafflifyPreparation({ storeNotes: address })` prepares a program so that it notes where it writes in shared memory. A host can then find what the program changed in a shared mapping. Programs prepared without the option come out exactly as before.
+- 71f2893: Fixed a bug that could freeze a Firefox page indefinitely if a Worker stopped in the middle of a change while several calls from the page were waiting.
+  Those calls now use less processor time while they wait in any browser.
+- 4e12e5a: When the browser refuses a site's files and gives no reason, as Firefox can while the site's data is being cleared, the error of a start that fails now says so. Before, the error was about a mistake in Waffle's own code and didn't name the cause.
+- 6f29beb: The Rust SDK's folder is no longer named after the place of the Rust toolchain or the version of Linux, so these two no longer change a program's bytes. The folder has its own copy of the compiler and takes about 390 MB more.
+- 911b111: Rust programs with threads can spawn a command with a `pre_exec` closure. The closure runs in the child before the other program starts.
+- 7347a89: A program with the full 4 GiB of memory that runs a child of `fork` in its own place no longer finds bytes of that child when it makes its memory larger.
+
 ## 0.0.214
 
 ### Patch Changes

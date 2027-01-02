@@ -1,3 +1,4 @@
+import type { Threads } from "./instances/threads.ts"
 import type { WorkerCalls } from "./task/binding.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
@@ -22,13 +23,16 @@ import {
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./task/host-calls.ts"
 import { wantedBy } from "../abi/wanted.ts"
+import type { MappedPrograms } from "../shared-memory/entry/contract.ts"
+import type { NotedProgram } from "../shared-memory/exchange/contract.ts"
+import type { ProgramEntry } from "../shared-memory/entry/program-entry.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
 const RED_ZONE = 128
 export { PAGE }
 
-export interface Exports {
+export interface Exports extends Partial<NotedProgram> {
   readonly memory: WebAssembly.Memory
   /** The size of this run in pages, for a private memory. */
   readonly __waffle_pages?: WebAssembly.Global<"i32">
@@ -76,6 +80,10 @@ export interface Place {
   /** The memory of the program, and the part of the core beside it. */
   readonly memory: WebAssembly.Memory
   readonly beside: Beside
+  /** What the program and the copies for its forks call instead of `memory.atomic.notify`. */
+  readonly wakes: WebAssembly.ImportValue
+  /** Only for a program that can map files. */
+  readonly entry: ProgramEntry | undefined
 }
 
 /** A compiled program. */
@@ -103,6 +111,8 @@ export class Program {
   runs = 0
   /** Whether it has threads, and so a shared memory. */
   shared = false
+  /** How many private integer exports cover all mutable globals, if the compiler made them. */
+  registers: number | undefined
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
   /** What its tables take in each instance, in pages. 0 for a program of ours. */
@@ -179,6 +189,8 @@ export interface SharedMemory {
 
 /** A running instance. */
 export interface Image {
+  /** Which instance lent this image its globals, even while an exec unwinds. */
+  readonly threads?: Threads
   readonly program: Program
   readonly place: Place
   readonly exports: Exports
@@ -210,6 +222,7 @@ export interface Compiled {
   readonly id: number
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
+  readonly registers?: number | undefined
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
@@ -227,7 +240,7 @@ export interface CompiledFile {
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, tables, fork, outside }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside, registers }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   const asks = (call: string): boolean => program.wanted.some(({ name }) => name === call)
@@ -235,6 +248,7 @@ export function adopt(
   program.first = first
   program.again = again
   program.shared = shared
+  program.registers = registers
   program.long = long
   program.tables = tables
   program.fork = fork
@@ -245,7 +259,18 @@ export function adopt(
 /** What `adopt` took, for another Worker. */
 export function compiledOf(program: Program): Compiled {
   const { id, first, again, shared, long, tables, fork, outside } = program
-  return { id, module: program.module!, first, again, shared, long, tables, fork, outside }
+  return {
+    id,
+    module: program.module!,
+    registers: program.registers,
+    first,
+    again,
+    shared,
+    long,
+    tables,
+    fork,
+    outside,
+  }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
@@ -260,27 +285,44 @@ export function answeredHere(
   const guest = guests.make()
   return { seat, guest, imports: makeGuestImports(wanted, seat, guest, calls, placement) }
 }
-/** `given` is the memory of a program with threads, or one that another program has left. */
+/**
+ * `given` is the memory of a program with threads, or one that another program has left. Without `mapped` no program can use a file
+ * that somebody has mapped.
+ */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: WorkerCalls,
   placement: Placement<Task>,
   core: RustCore,
   given?: WebAssembly.Memory,
+  mapped?: MappedPrograms,
 ): Place {
-  const { seat, guest, imports } = answeredHere(program.wanted, calls, placement)
+  const { wanted } = program
+  const { seat, guest, imports } = answeredHere(wanted, calls, placement)
   const memory = given ?? new WebAssembly.Memory(program.outside!)
+  const entry = mapped?.enter({ wanted, memory }, seat, guest, placement)
   const beside = core.beside(
     memory,
     () => guest.pages(),
     imports,
     placement.budget,
-    core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
-      beside.resumeTransfer(fd, at, left, how, socket, until, before),
+    core.waitsOf(
+      seat,
+      calls,
+      placement,
+      (fd, at, left, how, socket, until, before): number =>
+        beside.resumeTransfer(fd, at, left, how, socket, until, before),
+      { files: mapped?.files(), work: entry && mapped?.work(seat, placement, entry) },
     ),
     seat.broken,
   )
-  return { seat, guest, imports, pause: () => placement.pause(seat), memory, beside }
+  // Around what the bridge offers, which reaches the raw imports by itself. So each call has one exchange.
+  const wakes = entry?.surround(imports, wanted, beside.wake) ?? beside.wake
+  const pause = (): WebAssembly.ImportValue => {
+    const own = placement.pause(seat)
+    return entry?.aroundPause(own) ?? own
+  }
+  return { seat, guest, imports, pause, memory, beside, wakes, entry }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
@@ -322,6 +364,7 @@ export function instantiate(
     spoiled: false,
     used: false,
   }
+  place.entry?.connect({ exports, isCaptured: () => isCaptured(image) })
   if (typeof given !== "function") return image
   if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
   exports.__waffle_ask!.set(
@@ -349,7 +392,7 @@ function connect(
     wrapped("", () => size.value, broken),
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
-  calls.set(SizeCall.WAKE, place.beside.wake)
+  calls.set(SizeCall.WAKE, place.wakes)
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */

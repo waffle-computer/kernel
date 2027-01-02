@@ -39,7 +39,8 @@ function encodeMessage(frame: TcpFrame): Uint8Array {
   return frame.kind === "credit" ? frameCredit(frame.bytes) : Uint8Array.of(1)
 }
 
-export function websocket(window = WINDOW): Wire {
+/** With `calls`, the socket answers no close, and lists how the client ends it. */
+export function websocket(window = WINDOW, calls?: string[]): Wire {
   let events: WebSocketEvents | undefined
   const socket: ClientWebSocket = {
     bufferedAmount: 0,
@@ -47,7 +48,16 @@ export function websocket(window = WINDOW): Wire {
       if (typeof data === "string")
         queueMicrotask(() => events?.message(JSON.stringify(replyOf(window))))
     },
-    close: (code) => queueMicrotask(() => events?.close(code)),
+    close(code) {
+      if (calls) calls.push(`close ${code}`)
+      else queueMicrotask(() => events?.close(code))
+    },
+    ...(calls && {
+      terminate() {
+        calls.push("terminate")
+        events?.close(1006)
+      },
+    }),
     listen(value) {
       events = value
       queueMicrotask(() => value.open())
@@ -70,12 +80,16 @@ export function websocket(window = WINDOW): Wire {
   }
 }
 
+interface StreamWire extends Wire {
+  sendBytes(bytes: Uint8Array<ArrayBuffer>): void
+  /** How the client ended its own direction: a transport FIN or a RESET_STREAM. */
+  readonly uploadEnd: Promise<"fin" | "reset">
+}
+
 /** With `isStuck`, no stream's abort ever settles, so the client can't clean up. */
-export function webtransport(
-  window = WINDOW,
-  isStuck = false,
-): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): void } {
+export function webtransport(window = WINDOW, isStuck = false): StreamWire {
   let output: ReadableByteStreamController
+  const uploadEnd = Promise.withResolvers<"fin" | "reset">()
   /** The relay's answer to one open header. Later connections share the session. */
   const openStream = () => {
     let opened = false
@@ -92,7 +106,11 @@ export function webtransport(
         opened = true
         output.enqueue(encodeOpenHeader(replyOf(window)) as Uint8Array<ArrayBuffer>)
       },
-      abort: () => (isStuck ? new Promise<void>(() => {}) : undefined),
+      close: () => uploadEnd.resolve("fin"),
+      abort() {
+        uploadEnd.resolve("reset")
+        return isStuck ? new Promise<void>(() => {}) : undefined
+      },
     })
     return { readable, writable }
   }
@@ -114,6 +132,7 @@ export function webtransport(
     }),
     send: (frame) => output.enqueue(encodeStreamFrame(frame)),
     sendBytes: (bytes) => output.enqueue(bytes),
+    uploadEnd: uploadEnd.promise,
     end(how) {
       if (how === Ending.DrainExpired) output.error(new Error("RESET_STREAM 3"))
       else output.close()

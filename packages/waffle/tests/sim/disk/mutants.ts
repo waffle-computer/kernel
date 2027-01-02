@@ -762,12 +762,21 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "tree-takes-a-block-held-back-before",
   },
   {
-    // The number that comes after all files so far is not saved with a new tree.
+    // A new tree is saved with a number that the last file had, which is gone.
     name: "file-numbers-come-back",
     file: TREES,
     find: "        words[R.NEXT_FILE] = nextFile\n",
-    replace: "",
+    replace: "        words[R.NEXT_FILE] = nextFile - 1\n",
     caughtBy: DiskCheck.GIVES,
+    foundIn: "number-of-a-deleted-file",
+  },
+  {
+    // Without any number beside the tree, a mount can't tell which ones are free, and gives none.
+    name: "next-file-number-is-not-saved",
+    file: TREES,
+    find: "        words[R.NEXT_FILE] = nextFile\n",
+    replace: "",
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "number-of-a-deleted-file",
   },
   {

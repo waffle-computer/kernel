@@ -308,6 +308,13 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.LEAVE, 0, REST_MS),
     ],
   },
+  // The simulator was wrong here. It also ended the Worker between its message and the page's look at that, and such an end is missed only
+  // after 20 s, by design.
+  "a disk Worker that is ended around the time its page hears of it": {
+    engine: Engine.WebKit,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0), step(Act.CRASH_DISK, 0, REST_MS)],
+  },
 }
 
 /** Each comes to a state that hardly any seed reaches. */

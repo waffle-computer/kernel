@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test"
-import { TcpFlow, type FrameTransport, type CleanupBudget } from "../src/tcp-flow.js"
+import { afterEach, expect, jest, test } from "bun:test"
+import { TcpFlow, type FrameTransport } from "../src/tcp-flow.js"
 import { StreamFrameDecoder, encodeStreamFrame } from "../src/tcp-frame-stream.js"
 import { ByteChannel } from "../src/tcp-byte-channel.js"
 import { createRelayConnect } from "../src/tcp-client.js"
 import {
+  DRAIN_MS,
   TcpFailure,
   checkedWindow,
   encodeOpenHeader,
@@ -318,35 +319,32 @@ test("native close waits for final credit settlement even though pending credit 
   }
 })
 
-test("revoke inherits 1.2 seconds and retains failed cleanup and frozen payload counters", async () => {
+test("cleanup that never settles is reported after the drain time, with frozen payload counters", async () => {
+  jest.useFakeTimers()
   const late = Promise.withResolvers<void>()
-  const end = performance.now() + 1200
-  const budget: CleanupBudget = { remaining: () => Math.max(0, end - performance.now()) }
-  let inherited: CleanupBudget | undefined
   const flow = makeFlow(16384, 16384, {
     kind: "webtransport",
     write: async (_frame, handoff) => handoff(),
     finish: async () => {},
-    reset(_code, actual) {
-      inherited = actual
-      return late.promise
-    },
+    reset: () => late.promise,
   })
-  flow.receive({ kind: "data", bytes: Uint8Array.of(1, 2, 3) })
-  const started = performance.now()
-  const resetting = flow.reset(new Error("recycle"), 4, budget)
-  expect(flow.counters.receiveQueuedBytes).toBe(3)
-  expect(flow.counters.failedReceiveBytes).toBe(0)
-  expect(flow.abort(new Error("again"), 4)).toBe(resetting)
-  await expect(resetting).rejects.toThrow("cleanup is unsettled")
-  expect(inherited).toBe(budget)
-  expect(performance.now() - started).toBeLessThan(1700)
-  expect(flow.counters.failedReceiveBytes).toBe(3)
-  expect(flow.counters.payloadReceived).toBe(3)
-  expect(flow.counters.consumerReleased).toBe(0)
-  late.resolve()
-  await expect(flow.closed).rejects.toThrow("cleanup is unsettled")
-}, 3000)
+  try {
+    flow.receive({ kind: "data", bytes: Uint8Array.of(1, 2, 3) })
+    const resetting = flow.reset(new Error("recycle"), 4)
+    expect(flow.counters.receiveQueuedBytes).toBe(3)
+    expect(flow.counters.failedReceiveBytes).toBe(0)
+    expect(flow.abort(new Error("again"), 4)).toBe(resetting)
+    jest.advanceTimersByTime(DRAIN_MS)
+    await expect(resetting).rejects.toThrow("cleanup is unsettled")
+    expect(flow.counters.failedReceiveBytes).toBe(3)
+    expect(flow.counters.payloadReceived).toBe(3)
+    expect(flow.counters.consumerReleased).toBe(0)
+    late.resolve()
+    await expect(flow.closed).rejects.toThrow("cleanup is unsettled")
+  } finally {
+    jest.useRealTimers()
+  }
+})
 
 test("ordinary reader rejects oversized backing and copies before a reused read buffer changes", async () => {
   const limit = 8192 + 2 + 6 * 16384 + 32
@@ -377,13 +375,7 @@ test("writer abort wakes an upload blocked on peer credit", async () => {
   const blocked = writer.write(new Uint8Array(65537))
   void blocked.catch(() => {})
   await tick()
-  const aborting = writer.abort()
-  await expect(
-    Promise.race([
-      aborting.then(() => "aborted"),
-      new Promise((resolve) => setTimeout(() => resolve("hung"), 50)),
-    ]),
-  ).resolves.toBe("aborted")
+  await writer.abort()
   await expect(blocked).rejects.toHaveProperty("code", "ECONNRESET")
 })
 

@@ -53,7 +53,7 @@ export class CallWatch {
   constructor(
     { memory, at }: Tables,
     /** The row in which the calls ask for a page or a name. */
-    private readonly question: number,
+    readonly question: number,
     private readonly check: Check,
   ) {
     this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -98,6 +98,10 @@ export class CallWatch {
     const hasRoom = free >= this.pagesForLongWrite && Atomics.load(words, Head.FULL) === 0
     const cause = "the core in Rust leaves a long write for which there is room"
     this.check(RustCheck.MAKES, !hasRoom, cause, `${free} pages are free`)
+  }
+  /** Nobody waits for the answer, and it can push out what the next call needs. */
+  leftQuestion(name: string): void {
+    this.check(RustCheck.MAKES, false, "a call is over and has a question open", name)
   }
 
   private whole<T>(name: string, call: () => T): T {

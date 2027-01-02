@@ -303,3 +303,23 @@ test("a page hears of its programs, and what they send, until it disposes the ru
   over.program.port.close()
   late.program.port.close()
 })
+
+test("a Response returned after the adapter failed has its body cancelled", async () => {
+  const world = open(TOOL)
+  const late = Promise.withResolvers<Response>()
+  const asked = Promise.withResolvers<void>()
+  const cancelled = Promise.withResolvers<void>()
+  world.lanes.failure = new Error("no Worker")
+  register(world, {
+    adapter: "bun",
+    source: () => {
+      asked.resolve()
+      return late.promise
+    },
+  })
+  const exit = world.exit(TOOL)
+  await asked.promise
+  expect(await exit).toMatchObject(REFUSED)
+  late.resolve(new Response(new ReadableStream({ cancel: () => cancelled.resolve() })))
+  await cancelled.promise
+})

@@ -4,11 +4,11 @@ use crate::limits;
 use crate::memory_groups::group_of;
 use crate::proc;
 use crate::signals::{for_child, rows_in_use, wake_threads, will_end};
-use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
+use abi::layout::{Errno, Over, ProcessState, SocketState, kept_rows, kernel};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
-use ground::ids::{FileId, ProcId, Slot, TerminalId, WorkerId};
+use ground::ids::{FileId, ProcId, Slot, SocketId, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
 use ground::tables::processes::{Command, Controls, Gid, Lives, Pid, Process, Uid};
@@ -23,6 +23,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
             return Err(Errno::ENOSYS.into());
         }
         let slot = make_child(locked, me)?;
+        crate::mappings::fork::inherit(locked, me, slot)?;
         be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })
@@ -176,7 +177,7 @@ fn is_program(row: &Process) -> bool {
 
 /// As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still
 /// has are left out. So are those that an open file of `/proc` is about: it says that its process is gone, and never tells about
-/// another one. On Linux such a file knows its process by more than the number.
+/// another one. On Linux such a file knows its process by more than the number. And so are those that a socket remembers.
 #[inline(always)]
 fn new_pid(me: Locked) -> Pid {
     let next = global::next_pid();
@@ -211,6 +212,14 @@ fn is_pid_taken(quiet: Quiet, pid: Pid) -> bool {
     Slot::first(global::proc_high().get()).any(|slot| has_number(slot.row(), pid))
         || is_in_foreground(pid)
         || proc::has_open(quiet, pid)
+        || is_peer(pid)
+}
+/// Whoever accepts a connection asks later which process has made it, and that may have ended. The socket knows it only by its
+/// number, as long as somebody has the row.
+fn is_peer(pid: Pid) -> bool {
+    SocketId::first(SocketId::MOST)
+        .map(SocketId::row)
+        .any(|row| row.peer_pid().is(pid) && !row.state().is(SocketState::Free))
 }
 fn has_number(row: &Process, pid: Pid) -> bool {
     // The leader of a session that lost its terminal still ends the group that was in its foreground.

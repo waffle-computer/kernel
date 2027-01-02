@@ -6,6 +6,7 @@ import { Glob } from "bun"
 import { BRIDGE_SECTION, KEEP_MORE, WIDE } from "../../../kernel/abi/module-shape.ts"
 import { longOf } from "../../../kernel/core/reply.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { forJavaScript, mustSuitJavaScript } from "../../../scripts/kernel-module.ts"
 import {
   WASM_FUNC_TYPE,
@@ -27,6 +28,7 @@ test("all modules of the package are looked at", () => {
     "interrupt/wafflify.wasm",
     `kernel/core/${LANES_FILE}`,
     `kernel/core/${CORE_FILE}`,
+    `kernel/core/${EXCHANGE_FILE}`,
   ]
   expect(files).toEqual(expect.arrayContaining(known))
 })
