@@ -3,6 +3,7 @@ use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::limits;
 use crate::memories::memory_of;
+use crate::memory_groups::group_of;
 use crate::processes::{begin_row, begin_thread, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
@@ -135,6 +136,10 @@ pub fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
 #[inline(always)]
 fn make_thread(me: Locked, caller: Caller, version: i64) -> Result<(Slot, i32), Errno> {
     let (own, process) = (caller.thread, caller.process);
+    // What a group knows of its members is about processes with one thread each.
+    if group_of(process).is_some() {
+        return Err(Errno::ENOSYS);
+    }
     let new = free_slot(me.quiet(), false).ok_or(Errno::EAGAIN)?;
     let is_full = has_all_threads(me.quiet(), own.home().get())
         || is_at_limit(me.quiet())

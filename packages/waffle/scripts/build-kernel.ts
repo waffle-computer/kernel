@@ -12,6 +12,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION, BUILD_SECTION } from "../kernel/abi/module-shape.ts"
 import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../kernel/shared-memory/exchange/contract.ts"
 import { cargoHint } from "../tooling/built-wasm.ts"
 import {
   type Allowed,
@@ -183,6 +184,18 @@ export function buildForPage(repository: string, out: string, build: string): vo
   )
   mustSuitJavaScript(LANES_FILE, lanes)
   writeFileSync(join(out, LANES_FILE), ofBuild(lanes, build))
+  // The native generator emits the entire file on stdout. Running beside the crates would target Wasm.
+  const manifest = join(CRATES, "exchange/Cargo.toml")
+  const exchange = execFileSync(
+    "cargo",
+    ["run", "--locked", "--release", "--manifest-path", manifest],
+    {
+      cwd: repository,
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  )
+  mustSuitJavaScript(EXCHANGE_FILE, exchange)
+  writeFileSync(join(out, EXCHANGE_FILE), ofBuild(exchange, build))
 }
 /** Brings the package's own modules up to date, as the tests do before they start, and answers which build those are. */
 function buildInPackage(root: string): string {
@@ -226,7 +239,8 @@ function buildKernel(root: string, out: string): void {
     writeFileSync(checked, forJavaScript(readFileSync(checked)))
     const whole = withSection(forJavaScript(readFileSync(kernel)), BRIDGE_SECTION, bridge)
     writeFileSync(join(folder, CORE_FILE), ofBuild(whole, build))
-    copyFileSync(join(plain, LANES_FILE), join(folder, LANES_FILE))
+    for (const file of [LANES_FILE, EXCHANGE_FILE])
+      copyFileSync(join(plain, file), join(folder, file))
   }
 }
 

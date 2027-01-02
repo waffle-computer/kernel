@@ -23,6 +23,8 @@ import type { SocketLook } from "../core/host-calls.ts"
 import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
+import type { Message, PageMessages } from "./messages.ts"
+import { MessagesInRust } from "./messages-in-rust.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
 
 const CHUNK = 65536
@@ -91,9 +93,25 @@ export class Connection {
   async write(bytes: Uint8Array): Promise<void> {
     for (let sent = 0; sent < bytes.length;) sent += await this.send(bytes.subarray(sent))
   }
-  /** Until some of it has found room. Answers how many bytes that were. */
-  send(bytes: Uint8Array): Promise<number> {
-    return this.outside.write(this, bytes)
+  /**
+   * Until some of it has found room. Answers how many bytes that were. The files have gone with the first of them, or none has when this
+   * rejects. They are descriptors of the page's process for sockets, and have to stay open until then.
+   */
+  send(bytes: Uint8Array, files: readonly number[] = []): Promise<number> {
+    if (files.length === 0) return this.outside.write(this, bytes)
+    return this.outside.sendMessage(this, bytes, files)
+  }
+  /**
+   * The next bytes with the files that come with them, at most so many of each, and `most` is at least 1. Whoever gets the files has to
+   * close them. One call at a time, as with `read`: of two that wait only the later one hears of news, and the other never ends.
+   */
+  async receive(most: number, room: number): Promise<Message> {
+    for (;;) {
+      const came = await this.outside.receiveMessage(this, Math.min(most, CHUNK), room)
+      if (typeof came !== "number") return came
+      if (came !== -Errno.AGAIN) throw new SocketError(-came)
+      await this.news()
+    }
   }
   /** The other side finds the end after what was written. */
   async finish(): Promise<void> {
@@ -135,7 +153,7 @@ export interface Datagram extends Sender {
 }
 export type Sender = Here
 
-/** The process at the other end. Its user and group are those that it has now. `image` stays what it was. */
+/** The process at the other end, with the user and the group from its `connect`. `image` stays what it was. */
 export type Peer = Pick<SocketLook, "pid" | "uid" | "gid" | "image">
 /** One call for a connection that is open. */
 type Call<T> = (calls: PageSockets, fd: number) => Settled<T>
@@ -187,6 +205,8 @@ export class Outside {
     /** For a look at the tables without their lock. */
     readonly sockets: SocketRows,
     private readonly calls: PageSockets,
+    /** Open files beside the bytes. */
+    private readonly messages: PageMessages,
     readonly slot: number,
     load: NamesLoader,
     private readonly patience: Patience,
@@ -218,7 +238,8 @@ export class Outside {
       await whenFree(kernel, patience, () => kernel.end(slot, 0))
       throw error
     }
-    return new Outside(kernel, sockets, calls, slot, load, patience, mostStall)
+    const messages = new MessagesInRust(core, slot)
+    return new Outside(kernel, sockets, calls, messages, slot, load, patience, mostStall)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
@@ -362,6 +383,20 @@ export class Outside {
   /** Until some of it has found room. */
   write(connection: Connection, bytes: Uint8Array): Promise<number> {
     return this.wait(connection, (calls, fd) => calls.write(fd, bytes))
+  }
+  /** The same with files. */
+  sendMessage(
+    connection: Connection,
+    bytes: Uint8Array,
+    files: readonly number[],
+  ): Promise<number> {
+    return this.wait(connection, (_calls, fd) => this.messages.send(fd, bytes, files))
+  }
+  /** What is there, as `read`, with its files. */
+  receiveMessage(connection: Connection, most: number, room: number): Promise<Message | number> {
+    return this.on<Message | number>(connection, (_calls, fd) =>
+      this.messages.receive(fd, most, room),
+    )
   }
   finish(connection: Connection): Promise<number> {
     return this.on(connection, (calls, fd) => calls.shutdown(fd, Shut.WRITE))
@@ -517,7 +552,9 @@ export class Outside {
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
     return this.ways.get((await this.factsOf(connection)).gateway)?.way
   }
-  /** Who has connected. Of the process the kernel remembers only the number, so of one that has ended already nobody knows the user. */
+  /**
+   * Who has connected: the user and the group from the `connect`, also when that process has ended. When nobody is known, both are 65534.
+   */
   async peerOf(connection: Connection): Promise<Peer> {
     const { pid, uid, gid, image } = await this.factsOf(connection)
     return { pid, uid, gid, image }

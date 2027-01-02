@@ -2,6 +2,7 @@
 import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
 import { FIRST_COOKIE, NO_CUT } from "../../kernel/tables/store.ts"
 import { Record, Saved, SavedName, TIME_WORDS, TYPE_SHIFT, Words } from "../log/records.ts"
+import { fileNow } from "../clock.ts"
 import { nsAt, nsOf, putNs } from "../time.ts"
 import { isMissing, Unreadable } from "./disk-file.ts"
 import { type Index, readInode } from "./index.ts"
@@ -149,7 +150,7 @@ export function findName(index: Index, name: string): Named | undefined {
 
 /** Later than every change in the volume, as the store gives its times. */
 function nextTime({ latest }: Index): Int32Array {
-  const [now, next] = [nsOf(Date.now()), nsAt(latest, 0) + 1n]
+  const [now, next] = [nsOf(fileNow()), nsAt(latest, 0) + 1n]
   const time = new Int32Array(TIME_WORDS)
   putNs(time, 0, now > next ? now : next)
   return time

@@ -79,7 +79,10 @@ export class NamesInRust implements NameCache {
 
   /** Bring the names of the directory in `row` into memory, with the files they lead to. 0, or -errno. */
   bring(row: number): number {
-    const file = fileAt(this.given.w, this.given.at, row)
+    const { w, at } = this.given
+    // Another request may have brought them. Even if the row has changed hands, the caller looks again.
+    if (w[at.inode + row * InodeField.WORDS + InodeField.ABSENT] === 0) return 0
+    const file = fileAt(w, at, row)
     const names = this.read(file)
     if (!names) return -Errno.IO
     const wanted = names.reduce((sum, name) => sum + rowsOf(name), 0)

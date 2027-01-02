@@ -112,6 +112,7 @@ pub(super) fn counts(helpers: u32) -> impl Iterator<Item = bool> {
 
 /// What the bodies need to know of the module.
 pub(super) struct Places {
+    pub note_range: Option<u32>,
     /// The index of the first helper.
     pub first: u32,
     pub countdown: u32,
@@ -178,16 +179,23 @@ impl Places {
         out.extend([op::LOCAL_SET, PIECE_NOW]);
     }
 
+    fn move_bytes(&self, instruction: &[u8], out: &mut Vec<u8>) {
+        if let Some(note) = self.note_range {
+            wasm_encoder::Instruction::Call(note).encode(out);
+        }
+        out.extend_from_slice(instruction);
+    }
+
     fn fill(&self, checkpoint: &[u8]) -> Vec<u8> {
         let mut out = alloc::vec![1, 1, op::I32];
-        at_once(&FILL, &mut out);
+        at_once(self, &FILL, &mut out);
         refuse_outside(TO, &FILL, &mut out);
         out.extend([op::LOOP, op::VOID]);
         out.extend_from_slice(checkpoint);
         self.piece(&mut out);
         out.extend([op::LOCAL_GET, TO, op::LOCAL_GET, VALUE]);
         out.extend([op::LOCAL_GET, PIECE_NOW]);
-        out.extend(FILL);
+        self.move_bytes(&FILL, &mut out);
         step(TO, op::I32_ADD, &mut out);
         again(&mut out);
         out.push(op::END);
@@ -198,7 +206,7 @@ impl Places {
     /// later one reads.
     fn copy(&self, checkpoint: &[u8]) -> Vec<u8> {
         let mut out = alloc::vec![1, 1, op::I32];
-        at_once(&COPY, &mut out);
+        at_once(self, &COPY, &mut out);
         refuse_outside(TO, &COPY, &mut out);
         refuse_outside(FROM, &COPY, &mut out);
         out.extend([op::LOCAL_GET, TO, op::LOCAL_GET, FROM]);
@@ -211,7 +219,7 @@ impl Places {
             out.extend([op::LOCAL_GET, PIECE_NOW, op::I32_SUB]);
         }
         out.extend([op::LOCAL_GET, PIECE_NOW]);
-        out.extend(COPY);
+        self.move_bytes(&COPY, &mut out);
         again(&mut out);
         out.push(op::ELSE);
         out.extend([op::LOOP, op::VOID]);
@@ -219,7 +227,7 @@ impl Places {
         self.piece(&mut out);
         out.extend([op::LOCAL_GET, TO, op::LOCAL_GET, FROM]);
         out.extend([op::LOCAL_GET, PIECE_NOW]);
-        out.extend(COPY);
+        self.move_bytes(&COPY, &mut out);
         step(TO, op::I32_ADD, &mut out);
         step(FROM, op::I32_ADD, &mut out);
         again(&mut out);
@@ -235,12 +243,12 @@ fn operands(out: &mut Vec<u8>) {
 }
 
 /// Leaves a short move to the instruction. It can have no bytes at all.
-fn at_once(instruction: &[u8], out: &mut Vec<u8>) {
+fn at_once(places: &Places, instruction: &[u8], out: &mut Vec<u8>) {
     out.extend([op::LOCAL_GET, LENGTH, op::I32_CONST]);
     (UNCOUNTED as i32).encode(out);
     out.extend([op::I32_LE_U, op::IF, op::VOID]);
     operands(out);
-    out.extend_from_slice(instruction);
+    places.move_bytes(instruction, out);
     out.extend([op::RETURN, op::END]);
 }
 

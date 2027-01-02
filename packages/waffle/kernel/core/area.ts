@@ -1,7 +1,7 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
 import { MASK_WORDS } from "../tables/layout.ts"
 import { SOURCE_WORDS } from "../tables/files.ts"
-import { MAX_INOTIFY } from "../tables/rows.ts"
+import { MAX_INOTIFY, MAX_SOCKETS } from "../tables/rows.ts"
 
 const ALIGNED = 64
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
@@ -282,7 +282,14 @@ const ASIDE = Math.ceil((OUTSIDE_AT + OUTSIDE_FACTS.WORDS * 4) / ALIGNED) * ALIG
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
-const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
+/**
+ * Sockets that a search for lost ones has seen, and those whose queues it still has to look at, a bit each. It can come at the end of a
+ * call whose result is still on the stage and in the place of both paths.
+ */
+const SOCKET_MASK_WORDS = MAX_SOCKETS / 32
+const REACHED = NAMED + NAMES_KEPT * 4
+const PENDING = REACHED + SOCKET_MASK_WORDS * 4
+const BYTES = Math.ceil((PENDING + SOCKET_MASK_WORDS * 4) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
@@ -336,6 +343,9 @@ export const AREA = {
   ASIDE,
   NAMED,
   NAMES_KEPT,
+  SOCKET_MASK_WORDS,
+  REACHED,
+  PENDING,
   PATH_BYTES,
   LONGEST_PATH,
   PATH_ROOM,

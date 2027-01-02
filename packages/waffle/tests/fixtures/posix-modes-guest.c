@@ -1102,7 +1102,7 @@ static void memfd_seals_case(void) {
   memset(buf, 0, sizeof buf);
   if (pread(shm, buf, 6, 0) != 6) fail("shm pread");
   printf("shm-read %s\n", buf);
-  // Unshared memory refuses writable MAP_SHARED while linking both shared-mapping hooks.
+  // Private memory refuses MAP_SHARED even with the libc profile linked.
   errno = 0;
   void *shared = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
   printf("mmap-shared-unshared %d %s\n", shared == MAP_FAILED, error_name(errno));

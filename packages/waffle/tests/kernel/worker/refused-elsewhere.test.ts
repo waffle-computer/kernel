@@ -42,6 +42,9 @@ const NOTHING: SlotLimits = { slots: 0, pages: 0, grown: 0, own: 0 }
 const EMPTY: SlotLimits = { slots: 0, pages: 0, grown: 0 }
 /** Only instances are kept. */
 const INSTANCES: SlotLimits = { slots: 12, pages: 480, grown: 64, ahead: 0 }
+/** They are kept only until the Worker has had nothing to do for a moment. */
+const REST_MS = 20
+const SHORTLY: SlotLimits = { ...INSTANCES, restMs: REST_MS, rested: 0, own: 0 }
 /** Before whoever takes a program would give up waiting for a memory, which is three seconds. */
 const AT_ONCE_MS = 2000
 
@@ -85,6 +88,10 @@ class Crowded extends SuspendHost {
   takeAgain(): void {
     this.takes = true
     this.askJobs()
+    // It has heard of one that was sent to it alone, and would not look again.
+    const { words, workerWakeAt } = this.kernel
+    Atomics.add(words, workerWakeAt, 1)
+    Atomics.notify(words, workerWakeAt)
   }
 }
 /** A command begins in the Worker that gives programs away. */
@@ -243,6 +250,21 @@ test("one that its own Worker takes from the queue begins there", async () => {
   const status = start(world, "spawns")
   expect(await status).toBe(RAN)
   expect([taker.counters.returned, giver.counters.returned]).toEqual([0, 0])
+  isWhole(world)
+})
+test("what stayed while its Worker rested goes by itself once the program runs elsewhere", async () => {
+  const world = await bootTwo(SHORTLY, NOTHING)
+  const { giver, taker } = world
+  expect(await start(world, "execs")).toBe(RAN)
+  taker.takes = false
+  const status = start(world, "execs")
+  await until(() => underWay(world).length > 0)
+  await Bun.sleep(REST_MS * 5)
+  expect(giver.slots.held).toBeGreaterThan(0)
+  taker.takeAgain()
+  expect(await status).toBe(RAN)
+  expect(taker.counters.returned).toBe(0)
+  await until(() => giver.slots.held === 0)
   isWhole(world)
 })
 test("what was kept is free again when the program is killed on its way", async () => {

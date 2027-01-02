@@ -1,6 +1,7 @@
 /** How much a Worker keeps back for programs that it has given to others, until they have begun there. */
 import { expect, test } from "bun:test"
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
+import { PAGE_LIMIT } from "../../../kernel/worker/first-memory.ts"
 import type { Starter } from "../../../kernel/worker/instances/kept-back.ts"
 import { type SlotLimits, Slots } from "../../../kernel/worker/instances/slots.ts"
 import type { Image, Program } from "../../../kernel/worker/program.ts"
@@ -284,6 +285,19 @@ function anyOrder(random: Random): string | undefined {
   slots.makeRoom()
   return slots.held === 0 ? undefined : `${slots.held} pages are left`
 }
+test.each([
+  ["with 4 GiB is not kept, because nothing could clear it", PAGE_LIMIT, 0],
+  ["with one page less is kept after it ran", PAGE_LIMIT - 1, PAGE_LIMIT - 1],
+])("an instance %s", (_, pages, held) => {
+  const { slots } = world()
+  const begun = { ...program, first: { ...program.first, pages } } as Program
+  // Nothing looks into it, so its length is enough.
+  const all = { length: pages * PAGE }
+  const image = { ...imageIn(memoryHere(), begun), place: { guest: { all } } } as unknown as Image
+  slots.runs(image)
+  slots.give(image)
+  expect(slots.held).toBe(held)
+})
 test("each of those that come back begins, in any order of everything else", () => {
   const wrong: string[] = []
   for (let seed = 1; seed <= SEEDS; seed++) {

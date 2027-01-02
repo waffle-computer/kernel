@@ -77,6 +77,7 @@ const runtime = createRuntime({ files: "./runtime/" });
 | --- | --- | --- |
 | `kernel.wasm` | `kernel/core/kernel.wasm`, unchanged | At every start. The page shares the compiled module with its Workers. |
 | `kernel-lanes.wasm` | `kernel/core/kernel-lanes.wasm`, unchanged | For the first program that runs JavaScript in its Worker |
+| `exchange.wasm` | `kernel/core/exchange.wasm`, unchanged | For the first program in a Worker that [maps a file](shared-memory-files.md) |
 | `worker.js` | `kernel/worker/worker.ts` | At every start. It runs programs. |
 | `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
 | `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
@@ -98,7 +99,7 @@ bun build $from/kernel/worker/admission/worker.ts --outfile $to/admission-worker
 bun build $from/kernel/lane/worker.ts --outfile $to/lane-worker.js --target browser --minify
 bun build $from/kernel/lane/runner.ts --outfile $to/runner.js --target browser --minify
 bun build $from/browser/display/worker-entry.ts --outfile $to/display-worker.js --target browser --minify
-cp $from/kernel/core/kernel.wasm $from/kernel/core/kernel-lanes.wasm $to/
+cp $from/kernel/core/kernel.wasm $from/kernel/core/kernel-lanes.wasm $from/kernel/core/exchange.wasm $to/
 cp $from/interrupt/wafflify.wasm $to/
 mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
@@ -120,7 +121,7 @@ Serve the output with the [isolation headers](#production-isolation-headers). So
 
 If `kernel.wasm` is missing, or isn't of the same build as the page, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, the page can start again without a reload: `await runtime.dispose()` on the runtime that failed, then call `createRuntime()`. The browser's cache may have kept the wrong file or the server's error, and the second start goes past that. A service worker or a CDN can still answer with an old file. A `kernel-lanes.wasm` that is missing or of another build shows only when a program with an adapter starts. That program can't run, [`onError`](../runtime-startup.md#a-file-for-programs-with-an-adapter) gets the same kind of error, and other programs go on. The next program with an adapter asks the server for the file again, in the same runtime.
 
-If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
+If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. An `exchange.wasm` that is missing or of another build shows only when a program [maps a file](../runtime-startup.md#a-file-for-shared-mappings), and a missing `wafflify.wasm` only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 
 ## Vite plugin options
 

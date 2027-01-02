@@ -44,6 +44,7 @@ test(
     const planted = [
       'new URL("missing.wasm", import.meta.url)',
       'new URL("./missing.wasm", import.meta.url)',
+      'new URL("./missing.wasm?no-inline", import.meta.url)',
       'resolve(import.meta.dir, "missing.ts")',
       'join(import.meta.dirname, "..", "missing", "x.ts")',
       'import.meta.dir + "/missing.ts"',
@@ -57,6 +58,7 @@ test(
       ).not.toEqual([])
     const allowed = [
       'new URL("grant-handoff.ts", import.meta.url)',
+      'new URL("grant-handoff.ts?no-inline", import.meta.url)',
       'new URL("https://example.com/x", import.meta.url)',
       'resolve(import.meta.dir, "grant-handoff.ts")',
       'import("./grant-handoff.js")',

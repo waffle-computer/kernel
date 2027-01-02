@@ -1,8 +1,13 @@
 /** Signals sent by a system or one of its programs to a process in the same tables. */
+import { SignalMode } from "../../kernel/abi/wire.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
 import type { MaskChange } from "../../kernel/tables/process.ts"
 import { NONE, P } from "../../kernel/tables/layout.ts"
 import { completed, selectedCore } from "./host-reply.ts"
+
+interface Handlers {
+  dispose(caller: number, signal: number, mode: SignalMode): number
+}
 
 export class HostSignals {
   constructor(private readonly kernel: Scheduler) {}
@@ -21,6 +26,17 @@ export class HostSignals {
     const result = this.trySignal(pid, signal, from)
     if (result !== 0) throw new Error(`could not signal the process: ${result}`)
     return result
+  }
+
+  /** The program has a handler for this from now on. */
+  handle(slot: number, signal: number): void {
+    const answer = this.dispose(slot, signal)
+    if (answer !== 0) throw new Error(`could not handle the signal: ${answer}`)
+  }
+  private dispose(slot: number, signal: number): number {
+    const core = selectedCore(this.kernel)
+    const { dispose } = core.kernel as unknown as Handlers
+    return dispose(core.caller(slot), signal, SignalMode.HANDLE)
   }
 
   killGroup(group: number, signal: number): number {

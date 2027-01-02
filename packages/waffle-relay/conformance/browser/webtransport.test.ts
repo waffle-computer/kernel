@@ -203,14 +203,14 @@ row(
 
 row(
   "g1.wt.target-reset",
-  "target reset: stream reset with application code 1, logged as target-reset",
+  "target reset: the stream ends in order without the relay's FIN, logged as target-reset with code 1",
   async (context) => {
     const destination = await target(resetAfterFirstByte)
     const { page, server, token } = await setup({ destinations: [destination.destination(HOST)] })
     context.carrier("webtransport")
     const id = await opened(page, stream(server, token))
     await page.writeText(id, "RESET")
-    expectReset((await page.until(id, "s.end", 10_000)).end, 1)
+    expect((await page.until(id, "s.end", 10_000)).end).toStartWith("eof:no-peer-fin")
     expect(await closeLog(server)).toMatchObject({
       reason: "target-reset",
       resetCode: 1,

@@ -10,7 +10,7 @@ import { R, readRoots } from "../../../../store/disk/root.ts"
 import { HesitatingFile } from "../../../store/hesitating-file.ts"
 import { FileState } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
-import { isInVolume, NAME, type Page, Site } from "./played-pages.ts"
+import { isInVolume, NAME, type Page, setFileTime, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -20,7 +20,7 @@ afterEach(() => void setSystemTime())
 
 /** A site whose volume has something, and a page that opened it by the older record. */
 async function openedInDoubt(): Promise<{ site: Site; file: HesitatingFile; page: Page }> {
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const [site, file] = [new Site(), new HesitatingFile()]
   const before = await site.open({ file })
   before.create("/mine")

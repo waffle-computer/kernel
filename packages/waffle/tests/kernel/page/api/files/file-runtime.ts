@@ -7,6 +7,7 @@ import { installImage, loadImage, SystemImage } from "../../../../../kernel/late
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
+import { readWithoutMappings } from "../../page-reads.ts"
 import { pageTables } from "../../page-store.ts"
 import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
@@ -21,6 +22,7 @@ import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import type { Beside } from "../../beside.ts"
 import { memoryFor } from "../memory.ts"
+import { WITHOUT_WORKERS } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -119,6 +121,7 @@ export async function fileRuntime({
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const { page: kernel, files, core, beside } = pageTables(at, { memory, core: modules }, lastCalls)
+  readWithoutMappings(core)
   const image = await toolImage(tool)
   await installImage(files, image)
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))
@@ -128,14 +131,7 @@ export async function fileRuntime({
     core,
     image,
     bring: (...file) => pending.bringContents(...file),
-    serveGraphics: () => {},
-    dropGraphics: () => {},
-    compileAhead: () => Promise.resolve(),
-    placeCopies: () => {},
-    offerBytes: () => () => Promise.resolve(),
-    remember: () => {},
-    packedProblem: () => undefined,
-    openLanes: () => Promise.reject(new Error("no program can start here")),
+    ...WITHOUT_WORKERS,
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
       try {

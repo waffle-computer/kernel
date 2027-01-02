@@ -1,3 +1,4 @@
+import { fileNow } from "../../../store/clock.ts"
 import { afterAll, expect, test } from "bun:test"
 import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
@@ -99,7 +100,7 @@ function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void
   expect(first.store.sync()).toBe(0)
   const savedAt = msAt(first.disk.index.latest, 0)
   // Then the changes of the two commits have different times.
-  while (Date.now() <= savedAt + 1);
+  while (fileNow() <= savedAt + 1);
   for (const path of ["/c", "/a"]) put(first.store, path, NEW, pages)
   file.failure = new DOMException("the device fails", "UnknownError")
   expect(first.store.sync()).toBe(-Errno.IO)

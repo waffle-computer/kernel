@@ -9,6 +9,7 @@ import {
 import { answerOf } from "../../../../../store/database.ts"
 import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { type PageCase, type Place, sleep } from "../case.ts"
+import { inStep, STEP_MS } from "../life/tools.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 import {
   asking,
@@ -111,11 +112,15 @@ export const rememberedCases: readonly PageCase[] = [
   {
     name: "without its databases a site still has its files, but knows no copies any more, and says so",
     right: [REFUSED, [NO_RECEIPT]],
+    limitMs: 3 * STEP_MS,
     async got(place) {
-      await leaveCopy(place, "cleared")
+      await inStep("the page that makes a copy", leaveCopy(place, "cleared"))
       await place.runtime.dispose()
-      for (const name of [PROGRAMS, SITE_SIGN]) await answerOf(indexedDB.deleteDatabase(name))
-      return runLater(place, "cleared")
+      const clear = async (): Promise<void> => {
+        for (const name of [PROGRAMS, SITE_SIGN]) await answerOf(indexedDB.deleteDatabase(name))
+      }
+      await inStep("the end of its databases", clear())
+      return inStep("the later page", runLater(place, "cleared"))
     },
   },
   {
