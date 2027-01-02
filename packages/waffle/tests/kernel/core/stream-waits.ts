@@ -13,6 +13,7 @@ import { coreFile } from "./files.ts"
 import { type Cases, type Findings, holdsTime, onWaits, runCases } from "./findings.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { secondThread } from "./relatives.ts"
+import { inet } from "./socket-steps.ts"
 import { Talker, two as twoTalkers } from "./talker.ts"
 import {
   Kind,
@@ -184,6 +185,37 @@ function betweenParts(f: Findings, option: SocketOption): void {
   f.isWhole(h)
 }
 
+/** Make the same loans as a long send, leaving room for another thread between blocks. */
+function blockSend({ f, h }: Talker, fd: number) {
+  const { core } = h.world.calls
+  const { take_block, finish_write, limit } = core.kernel
+  if (
+    typeof take_block !== "function" ||
+    typeof finish_write !== "function" ||
+    typeof limit !== "function"
+  )
+    throw new Error("missing block steps")
+  const caller = core.caller(h.task.slot)
+  const stage = new DataView(core.stage.buffer, core.stage.byteOffset)
+  const word = (at: number): number => stage.getUint32(at * Uint32Array.BYTES_PER_ELEMENT, true)
+  return {
+    publish(left: number, how: number): void {
+      const answer = take_block(caller, fd, left, how, 1)
+      if (answer !== Answer.DONE || core.more !== ROOM)
+        throw new Error(`expected a full block, got ${answer} with ${core.more} bytes`)
+      const block = word(Shown.TAIL)
+      core.lower(new Uint8Array(ROOM).fill(1), word(Shown.FIRST))
+      f.equal("publish", finish_write(caller, fd, block, ROOM, Step.AGAIN), 1)
+    },
+    waits(left: number, what: string): void {
+      const answer = take_block(caller, fd, left, Step.MORE | Step.LATER, 1)
+      f.equal(what, answer, Answer.LIMITED_ONCE)
+      f.equal("original milliseconds", limit(caller), LIMIT_MS)
+      core.releaseFiles(h.task.slot)
+    },
+  }
+}
+
 const cases: Cases = {
   "WAITALL keeps its limit between the first byte and the wait"(f) {
     betweenParts(f, SocketOption.RCVTIMEO)
@@ -191,29 +223,52 @@ const cases: Cases = {
   "a staged send keeps its limit between the first byte and the wait"(f) {
     betweenParts(f, SocketOption.SNDTIMEO)
   },
-  "a send in blocks keeps its limit between the first block and the wait"(f) {
+  "a TCP send keeps its limit between the first block and the wait"(f) {
     const [h, first, other] = twoTalkers(f)
-    const [fd] = first.pair()
-    const { core } = h.world.calls
-    const { take_block, finish_write, limit } = core.kernel
-    if (
-      typeof take_block !== "function" ||
-      typeof finish_write !== "function" ||
-      typeof limit !== "function"
-    )
-      throw new Error("missing block steps")
-    const caller = core.caller(h.task.slot)
+    const address = inet(5000)
+    const listener = other.listener(address)
+    const fd = first.socket()
+    f.equal("connect", first.connect(fd, address), 0)
+    f.equal("accept", other.accept(listener), 0)
+    const send = blockSend(first, fd)
     first.limit(fd, SocketOption.SNDTIMEO, LIMIT_MS)
-    f.equal("borrow", take_block(caller, fd, MUCH, Step.MORE, 1), Answer.DONE)
-    f.equal("full block", core.more, ROOM)
-    const stage = new DataView(core.stage.buffer, core.stage.byteOffset)
-    const block = stage.getUint32(Shown.TAIL * Uint32Array.BYTES_PER_ELEMENT, true)
-    f.equal("publish", finish_write(caller, fd, block, ROOM, Step.AGAIN), 1)
+    send.publish(MUCH, Step.MORE)
     other.limit(fd, SocketOption.SNDTIMEO, NEVER_WAITS)
-    const answer = take_block(caller, fd, MUCH - ROOM, Step.MORE | Step.LATER, 1)
-    f.equal("second block waits", answer, Answer.LIMITED_ONCE)
+    send.waits(MUCH - ROOM, "second step waits")
+    f.isWhole(h)
+  },
+  "WAITALL keeps its limit through a third step"(f) {
+    const [h, first, other] = twoTalkers(f)
+    const [fd, peer] = first.pair()
+    const { core } = h.world.calls
+    const { peek, limit } = core.kernel
+    if (typeof peek !== "function" || typeof limit !== "function")
+      throw new Error("missing receive steps")
+    const caller = core.caller(h.task.slot)
+    const how = Step.MORE | Step.ALL | Step.WHOLE
+    first.limit(fd, SocketOption.RCVTIMEO, LIMIT_MS)
+    f.equal("send first byte", other.send(peer, 1, 1), 0)
+    f.equal("first step", peek(caller, fd, 3, how, 0), Answer.DONE)
+    f.equal("first byte moved", core.more, 1)
+    other.limit(fd, SocketOption.RCVTIMEO, 0)
+    f.equal("send second byte", other.send(peer, 2, 1), 0)
+    f.equal("second step", peek(caller, fd, 2, how | Step.LATER, 1), Answer.DONE)
+    f.equal("second byte moved", core.more, 1)
+    f.equal("third step waits", peek(caller, fd, 1, how | Step.LATER, 2), Answer.LIMITED_ONCE)
     f.equal("original milliseconds", limit(caller), LIMIT_MS)
     core.releaseFiles(h.task.slot)
+    f.isWhole(h)
+  },
+  "a send in blocks keeps its limit through a third step"(f) {
+    const [h, first, other] = twoTalkers(f)
+    const [fd, peer] = first.pair()
+    const send = blockSend(first, fd)
+    first.limit(fd, SocketOption.SNDTIMEO, LIMIT_MS)
+    send.publish(4 * ROOM, Step.MORE)
+    other.limit(fd, SocketOption.SNDTIMEO, 0)
+    other.receives(peer, 1, ROOM)
+    send.publish(3 * ROOM, Step.MORE | Step.LATER)
+    send.waits(2 * ROOM, "third step waits")
     f.isWhole(h)
   },
   async "one promise holds the checked piece across two wakes"(f) {
