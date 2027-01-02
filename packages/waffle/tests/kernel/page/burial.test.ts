@@ -22,6 +22,9 @@ await chooseForFile(afterAll)
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000
 
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
 /** A page, and a Worker that has begun. */
 function burying(lastCalls?: LastCalls) {
   const { page, files, beside } = pageStore(lastCalls)
@@ -84,13 +87,96 @@ test("a burial ends when the system is given up while another Worker keeps the l
   const { page, undertaker } = withOpenFile(new LastCalls(0, end.signal))
   // The system stops while recovery waits. File calls hear of the same shutdown.
   const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
-    undertaker.isOver = true
+    undertaker.isEnding = true
+    undertaker.stopWaiting()
     end.abort()
   })
   await undertaker.find({ number: OTHER, gone: Promise.resolve() })
   expect(wait).toHaveBeenCalled()
-  expect(undertaker.isOver).toBe(true)
   expect(holderOf(page)).toBe(OTHER + 2)
+})
+
+test("a burial goes on during the last save until it gets the lock", async () => {
+  const { page, undertaker, holder } = withOpenFile()
+  let looks = 0
+  const wait = spyOn(page.mutex, "nextLook").mockImplementation(async () => {
+    undertaker.isEnding = true
+    if (++looks === 2) holder.drop()
+  })
+  try {
+    const { goneMs } = await undertaker.find({ number: OTHER, gone: Promise.resolve() })
+    // Nobody uses its number again.
+    expect(goneMs).toBe(Infinity)
+  } finally {
+    wait.mockRestore()
+  }
+  expect(looks).toBeGreaterThan(1)
+  expect(holderOf(page)).toBe(0)
+})
+
+test("a Worker that is proven gone just as the system ends isn't buried when the last save needs nothing of it", async () => {
+  const { page, undertaker } = burying()
+  const { promise: gone, resolve } = Promise.withResolvers<void>()
+  let isEnded = false
+  const worker = { terminate: () => (isEnded = true) } as unknown as Worker
+  const ending = undertaker.condemn({ worker, number: OTHER, gone })
+  await until(() => isEnded)
+  const recover = spyOn(page, "recover")
+  undertaker.isEnding = true
+  resolve()
+  expect((await ending).goneMs).toBe(Infinity)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
+})
+
+const REFUSED = "no locks any more"
+/** A wait that ends has never looked this often. */
+const MANY_LOOKS = 1000
+
+test("the wait for a Worker that ended by itself fails when the browser refuses its proof", async () => {
+  const { page, undertaker } = burying()
+  const recover = spyOn(page, "recover")
+  const gone = Promise.reject(new DOMException(REFUSED, "SecurityError"))
+  await expect(undertaker.find({ number: OTHER, gone })).rejects.toThrow(REFUSED)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
+})
+test.each([
+  { outcome: "ends without a proof", isEnding: true, held: false },
+  {
+    outcome: "ends without a proof, also when the page has never got the lock",
+    isEnding: true,
+    held: true,
+  },
+  { outcome: "fails when the system goes on", isEnding: false, held: false },
+])("a burial whose proof the browser refuses $outcome", async ({ isEnding, held }) => {
+  const { page, undertaker, lock } = burying()
+  if (held) lock.take()
+  const { promise: gone, reject } = Promise.withResolvers<void>()
+  let isEnded = false
+  const worker = { terminate: () => (isEnded = true) } as unknown as Worker
+  const ending = undertaker.condemn({ worker, number: OTHER, gone })
+  if (!held) await until(() => isEnded)
+  undertaker.isEnding = isEnding
+  if (held) await until(() => isEnded)
+  const recover = spyOn(page, "recover")
+  // One that goes on in spite of the refusal would never let a timer run, not even the test's own limit.
+  const now = performance.now.bind(performance)
+  let looks = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => {
+    if (++looks > MANY_LOOKS) undertaker.isEnding = true
+    return now()
+  })
+  try {
+    reject(new DOMException(REFUSED, "SecurityError"))
+    if (isEnding) expect((await ending).goneMs).toBe(Infinity)
+    else await expect(ending).rejects.toThrow(REFUSED)
+    expect(recover).not.toHaveBeenCalled()
+  } finally {
+    undertaker.isEnding = true
+    clock.mockRestore()
+    recover.mockRestore()
+  }
 })
 
 test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {
@@ -209,7 +295,7 @@ test("the page looks less and less often for the end of a Worker that never come
   ) => {
     ms += later
     looksAt.push(ms)
-    undertaker.isOver = ms > HOUR_MS
+    undertaker.isEnding = ms > HOUR_MS
     queueMicrotask(look)
   }) as unknown as typeof setTimeout)
   try {

@@ -28,6 +28,8 @@ const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 /** One case starts eleven runtimes one after the other, and looks for up to a minute whether something of them is left. */
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
+/** An app that is still there then is ended before its case is given up, so that the case can say what it had printed. */
+const APP_MS = HANG_MS - 20_000
 /**
  * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, four get their program from
  * the page's server, two change the browser's Web Locks inside a Worker, and the rest count the Workers of a page.
@@ -72,7 +74,9 @@ const FROM_USER = { isUnprepared: true, isApart: true } as const
 const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
 /** What the cases with a folder of the computer run. */
 const ASKS = "asks"
-const IN_FOLDER = [ASKS, "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
+const IN_FOLDER = [ASKS, "folder-maps", "starts-late"].map((name) =>
+  guestOf(join(API, `node/folder/${name}.c`)),
+)
 /** What is itself in that folder. */
 const OF_FOLDER: Guest = { ...guestOf(join(API, "node/folder/thread-late.c")), ...FROM_USER }
 interface AppCase {
@@ -280,7 +284,13 @@ async function runApp(
   command: readonly string[],
   { app, right, reports = "" }: AppCase,
 ): Promise<string | undefined> {
-  const child = Bun.spawn(command.concat(app), { cwd: PACKAGE, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn(command.concat(app), {
+    cwd: PACKAGE,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: APP_MS,
+    killSignal: "SIGKILL",
+  })
   run.closers.push(async () => child.kill("SIGKILL"))
   const [printed, errors] = await Promise.all(
     [child.stdout, child.stderr].map((from) => new Response(from).text()),

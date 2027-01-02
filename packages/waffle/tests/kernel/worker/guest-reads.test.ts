@@ -66,8 +66,6 @@ const [REAL_TIMER, ITSELF] = [0, 0]
 const PORT = 8193
 /** What `clock_getres` says. */
 const MILLISECOND_NS = 1_000_000n
-/** A question of `runtime_proc.poll`: whether a child has begun. */
-const [STARTED, ANY_CHILD] = [6, 1]
 /** Bytes that a file has already, beside those that a call here moves. */
 const BEFORE = new Uint8Array(3 * LONG).map((_, i) => i % 251)
 
@@ -218,7 +216,6 @@ const isWord =
   (wanted: (s: Scene) => number): Told =>
   (told, s) =>
     told.getUint32(0, true) === wanted(s)
-const nothing: Told = ({ buffer }) => isUntouched(new Uint8Array(buffer))
 /** No time in this file is longer. */
 const MINUTE_NS = 60_000_000_000n
 const isNow: Told = (told) => {
@@ -354,8 +351,9 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
     0n,
     s.out("lock", LOCK_BYTES),
   ]),
-  // No file has seals.
-  [`${FS}.fd_get_seals`]: ofHost((s) => [s.file(), s.out()], { result: nothing }, EINVAL),
+  [`${FS}.memfd_create`]: as("memfd_create", (s) => [...path(s, "shared"), 0, s.out()]),
+  // Only a file in memory has seals.
+  [`${FS}.fd_get_seals`]: as("get_seals", (s) => [s.file(), s.out()], EINVAL),
   [`${FS}.getcwd`]: as("getcwd", (s) => [s.out("path", 100), 100, s.out()]),
   [`${FS}.nprocessors`]: ofHost((s) => [s.out()], { result: isWord(processors) }),
   [`${FS}.uname_release`]: ofHost((s) => [s.out("text", 100), 100], { text: isRelease }),
@@ -501,23 +499,13 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
       return { args: [record, 12], through: [file, word, setting, words, settings] }
     },
   },
-  [`${PROC}.exec_access`]: ofHost((s) => [...path(s, "tool"), ...path(s, "/bin", "second path")]),
   [`${PROC}.itimer_get`]: as("exchange_alarm", (s) => [REAL_TIMER, s.out("result", 32)]),
   [`${PROC}.itimer_set`]: as("exchange_alarm", (s) => [
     REAL_TIMER,
     s.args.longs("times", 0n, 0n, 5n, 0n),
     s.out("old", 32),
   ]),
-  [`${PROC}.pipe`]: as("pipe", (s) => [s.out("ends", 8)]),
   [`${PROC}.pipe2`]: as("pipe", (s) => [s.out("ends", 8), 0]),
-  [`${PROC}.poll`]: ofHost(
-    (s) => [s.args.words("question", STARTED, ANY_CHILD, 0, 0), 1, 0, s.out("result", 16)],
-    {
-      result: ({ buffer }) =>
-        Bun.deepEquals(Array.from(new Uint32Array(buffer)), [STARTED, ANY_CHILD, 1, 0]),
-    },
-    1,
-  ),
   [`${PROC}.ppoll`]: as("poll", (s) => [
     s.ready(),
     s.out("events", 64),
@@ -571,11 +559,6 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   ],
   [`${PROC}.tty_open_peer`]: as("open_peer", (s) => [s.unlocked(), PtyFlag.NOCTTY, s.out()]),
   [`${PROC}.tty_openpt`]: as("open_master", (s) => [PtyFlag.NOCTTY, s.out()]),
-  [`${PROC}.wait_job`]: ofHost(
-    (s) => [1, 1, s.out("result", 8)],
-    { result: nothing },
-    -Errno.CHILD,
-  ),
   [`${PROC}.waitid`]: as(
     "wait",
     (s) => [WaitId.ALL, 0, WaitOption.EXITED | WaitOption.NOHANG, s.out("child", 32)],
@@ -604,6 +587,8 @@ const SELDOM = [
 /** Only programs with threads have these, and none of them is behind a lane. */
 const FOR_WAITS = [`${PROC}.__waffle_wait32`, `${PROC}.__waffle_wait64`]
 const FOR_THREADS = [`${PROC}.thread_exit`, "wasi.thread-spawn"]
+/** Only programs with shared memory have this. `shared-memory/entry/crossings.test.ts` knows what it writes. */
+const FOR_MAPPINGS = [`${FS}.mmap_shared`]
 const NAMES = Array.from(
   new Set(Array.from(SHAPES.keys()).concat(SELDOM, WITHOUT_SHAPE, FOR_WAITS)),
 )
@@ -842,7 +827,7 @@ test("the core has no call that this file does not know", () => {
   const offered = WebAssembly.Module.exports(module).filter(({ name }) => name.includes("."))
   expect(offered.length).toBeGreaterThan(100)
   const others = offered.map(({ name }) => name).filter((name) => !NAMES.includes(name))
-  expect(others.toSorted()).toEqual(FOR_THREADS)
+  expect(others.toSorted()).toEqual(FOR_MAPPINGS.concat(FOR_THREADS))
   expect(NAMES.filter((name) => pointers(name) > 0 && !RIGHT[name])).toEqual([])
 })
 /** Something for each argument, whatever the call makes of it. `kind` says which of them lead to memory, and where a length goes. */

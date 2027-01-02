@@ -16,7 +16,9 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { mountRow, volumesOf } from "../../../kernel/tables/mounts.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import {
+  FileType,
   newStat,
   ROOT_INO,
   Errno as StoreErrno,
@@ -68,7 +70,12 @@ export class PathRows extends FileRows {
     return stat
   }
   readonly paths = {
-    isComputed: (row: number) => row >= COMPUTED || this.hasFlag(row, ModeFlag.NAMES_COMPUTED),
+    isComputed: (row: number) => row >= COMPUTED || this.hasComputedNames(row),
+  }
+  /** On a file the same bit says something else. */
+  private hasComputedNames(row: number): boolean {
+    const isDirectory = this.inode(row, I.MODE) >>> TYPE_SHIFT === FileType.DIR
+    return isDirectory && this.hasFlag(row, ModeFlag.NAMES_COMPUTED)
   }
   hasFlag(row: number, flag: ModeFlag): boolean {
     return (this.inode(row, I.MODE) & flag) !== 0

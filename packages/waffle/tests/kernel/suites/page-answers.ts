@@ -30,6 +30,8 @@ async function guardedRunner(site: string): Promise<Response> {
 }
 
 interface Late {
+  /** The held download, until the test lets it finish. */
+  request?: AbortSignal
   /** How often somebody has asked for it. */
   asked: number
   readonly go: PromiseWithResolvers<void>
@@ -40,18 +42,27 @@ function lateBy(name: string): Late {
   late.set(name, known)
   return known
 }
-async function lateAdapter(path: string): Promise<Response> {
+async function lateAdapter(path: string, signal: AbortSignal): Promise<Response> {
   const known = lateBy(path.slice(LATE_ADAPTER.length, path.lastIndexOf(".")))
+  if (path.endsWith(".aborted")) return new Response(String(known.request?.aborted))
   if (path.endsWith(".txt")) return new Response(String(known.asked))
   if (path.endsWith(".go")) return new Response(String(known.go.resolve()))
   if (known.asked++ > 0) return forAll("export default () => ({ imports: {} })", "text/javascript")
-  if (path.startsWith(HELD_ADAPTER)) await known.go.promise
+  if (path.startsWith(HELD_ADAPTER)) {
+    known.request = signal
+    await known.go.promise
+    delete known.request
+  }
   return new Response("not yet", { status: 503 })
 }
 
-export async function answerTo(path: string, site: () => string): Promise<Response | undefined> {
+export async function answerTo(
+  path: string,
+  site: () => string,
+  signal: AbortSignal,
+): Promise<Response | undefined> {
   if (path === ASKED.module) return forAll("export default 1", "text/javascript")
   if (path === ASKED.data) return forAll("1", "application/json")
-  if (path.startsWith(LATE_ADAPTER)) return lateAdapter(path)
+  if (path.startsWith(LATE_ADAPTER)) return lateAdapter(path, signal)
   return path === GUARDED_RUNNER ? guardedRunner(site()) : undefined
 }

@@ -23,6 +23,13 @@ const ERROR_BYTES = 4
 /** So much finds room beside the other arguments of a call. */
 const PIECE_BYTES = 16_384
 
+export interface WithFiles {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  /** The descriptors that the program has got. */
+  readonly files: readonly number[]
+  /** `CTRUNC` when some found no room. */
+  readonly flags: number
+}
 export interface Datagram {
   readonly bytes: Uint8Array<ArrayBuffer>
   /** The address of whoever has sent it. */
@@ -81,6 +88,23 @@ export class Sockets {
       if (done === bytes.length || count < piece.length) return done
     }
   }
+  /** One message with open files. How many bytes found room. */
+  sendFiles(fd: number, bytes: Uint8Array, files: readonly number[]): number {
+    const list = new Uint8Array(Uint32Array.from(files).buffer)
+    return this.made(this.calls.call("sendmsg", fd, bytes, FLAGS, null, list))
+  }
+  /** One message, and at most so many files. */
+  receiveFiles(fd: number, most: number, room: number): WithFiles | number {
+    const errno = this.calls.call("recvmsg", fd, most, FLAGS, null, room)
+    if (errno < 0) return errno
+    const [list, length, flags, count] = [1, 2, 3, 4]
+    const files = this.calls.result(this.calls.word(count) * Int32Array.BYTES_PER_ELEMENT, list)
+    return {
+      bytes: this.calls.result(this.calls.word(length)),
+      files: Array.from(new Int32Array(files.buffer)),
+      flags: this.calls.word(flags),
+    }
+  }
   /** One datagram. */
   sendTo(fd: number, bytes: Uint8Array, address: Uint8Array): number {
     return this.made(this.calls.call("sendto", fd, bytes, FLAGS, address))
@@ -116,10 +140,13 @@ function inUse(kernel: Pick<TableOwner, "words">): readonly number[] {
   return all.filter((at) => socketField(kernel, at, Socket.State) !== SocketState.FREE)
 }
 export const socketsInUse = (kernel: Pick<TableOwner, "words">): number => inUse(kernel).length
-/** How many of them wait for connections, or have another end. */
+/** How many of them wait for connections, or have another end that is still open. One that has closed keeps its row while it is named. */
 export function socketsAtWork(kernel: Pick<TableOwner, "words">): number {
-  const isAtWork = (at: number): boolean =>
-    socketField(kernel, at, Socket.State) === SocketState.LISTENING ||
-    socketField(kernel, at, Socket.Peer) !== 0
+  const stateOf = (at: number): number => socketField(kernel, at, Socket.State)
+  const isAtWork = (at: number): boolean => {
+    if (stateOf(at) === SocketState.LISTENING) return true
+    const peer = socketField(kernel, at, Socket.Peer)
+    return peer !== 0 && stateOf(peer - 1) !== SocketState.GONE
+  }
   return inUse(kernel).filter(isAtWork).length
 }

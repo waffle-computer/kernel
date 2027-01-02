@@ -373,13 +373,24 @@ export function tryAll(
   const after = copyOf(live)
   const bad: string[] = []
   const count = { old: 0, done: 0 }
+  /** The same tables, once the Worker that was to change them is gone. What is mapped there is marked then. */
+  const without = (tables: Tables): Tables => {
+    restore(live, tables)
+    live.store[Head.LOCK] = worker + 1
+    repair.with(newWorker(memory, at, OTHER, tasks), worker)
+    return copyOf(live)
+  }
+  const whole = { before, after }
+  const lost = goesOn ? whole : { before: without(before), after: without(after) }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
     const say = (text: string): void =>
       void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     if (goesOn && judge.lockHolder !== 0) say("nobody else gets the lock")
-    if (judge.lockHolder === worker + 1) repair.with(judge, worker)
+    const isLost = judge.lockHolder === worker + 1
+    if (isLost) repair.with(judge, worker)
     else finish?.(judge)
+    const { before, after } = isLost ? lost : whole
     if (judge.lockHolder !== 0) throw new Error(`${name}, stopped at step ${steps}: ${judge.lockHolder} keeps the lock`)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge.files, OTHER)

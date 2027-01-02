@@ -48,11 +48,13 @@ export class Client {
     private readonly service: Service,
     readonly number: number,
   ) {}
-  send(data: Uint8Array): Promise<Reply> {
-    return this.service.ask({ op: LocalOp.Send, client: this.number, data })
+  /** `handles` are IDs of the listener, whose files go with the bytes. */
+  send(data: Uint8Array, handles: readonly string[] = []): Promise<Reply> {
+    return this.service.ask({ op: LocalOp.Send, client: this.number, data, handles })
   }
-  receive(length = MOST): Promise<Reply> {
-    return this.service.ask({ op: LocalOp.Receive, client: this.number, length, capacity: 0 })
+  /** `capacity` is for how many files there is room. */
+  receive(length = MOST, capacity = 0): Promise<Reply> {
+    return this.service.ask({ op: LocalOp.Receive, client: this.number, length, capacity })
   }
   close(): Promise<Reply> {
     return this.service.ask({ op: LocalOp.Close, client: this.number })

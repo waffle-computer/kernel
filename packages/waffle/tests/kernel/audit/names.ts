@@ -18,6 +18,7 @@ import { volumeIn, volumesOf, mountRow } from "../../../kernel/tables/mounts.ts"
 import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { hashOf, bucketOf } from "../../../kernel/tables/name-hash.ts"
 import type { Say, Tables } from "./tables.ts"
+import { memoryFileNames } from "./memory-file-names.ts"
 import type { Lists } from "./lists.ts"
 
 function bucketsOf(store: Tables, say: Say) {
@@ -134,8 +135,8 @@ export function namesOf(store: Tables, lists: Lists, say: Say) {
   while (queue.length) visit(queue.pop()!)
   for (const d of inBuckets)
     if (!listed.has(d)) say(`dentry ${d} is in a bucket and in no directory`)
-  checkSlots(store, lists, slots, addName, say)
-  return { links, children, absent, reached, slots }
+  const memoryNames = checkSlots(store, lists, slots, addName, say)
+  return { links, children, absent, reached, slots, memoryNames }
 }
 export type Tree = ReturnType<typeof namesOf>
 
@@ -145,7 +146,7 @@ function checkSlots(
   slots: Set<number>,
   addName: (dentry: number) => void,
   say: Say,
-): void {
+): number {
   const { w, at } = store
   const f = new Float64Array(store.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
@@ -164,9 +165,11 @@ function checkSlots(
     if (Math.ceil(f[(r + I.SIZE) >> 1]! / (OVERFLOW_WORDS * 4)) * OVERFLOW_WORDS * 4 !== room)
       say(`link ${ino} has room for ${room} bytes`)
   }
+  const count = memoryFileNames(store, slots, say)
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++)
     if (slots.has(d) === freeDentries.has(d))
       say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)
+  return count
 }
 
 /**
@@ -244,8 +247,8 @@ export function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int
     slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!
   }
 }
-/** The names in the directory with this row, each once. */
-function namesIn({ w, at }: Tables, row: number): ReadonlySet<number> {
+/** The names in the directory with this row, each once, also when the list goes round. */
+export function namesIn({ w, at }: Tables, row: number): ReadonlySet<number> {
   const names = new Set<number>()
   let name = w[row + I.FIRST]!
   while (name > 0 && name < at.dentries && !names.has(name)) {

@@ -49,6 +49,7 @@ export const OF_CASES: readonly Guest[] = [
   "../../../page/network/outside-datagrams.c",
   "../../../page/network/saves.c",
   "../../../page/network/ways.c",
+  "../../../programs/sockets/refused.c",
   "../../guests/memory/many-files.c",
   "boot/first.c",
   "commands/tree.c",
@@ -144,7 +145,8 @@ function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly 
 }
 
 async function pageCalls(run: TestRun): Promise<void> {
-  const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
+  const respond = (path: string, signal: AbortSignal): Promise<Response | undefined> =>
+    answerTo(path, () => tab.url, signal)
   const tab: TestPage = await TestPage.open(run, Site.Calls, { ready: READY, respond })
   const listed = await tab.evaluate(
     () => (globalThis as unknown as InPage).pageCases.list(),

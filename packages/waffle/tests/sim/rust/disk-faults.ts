@@ -3,6 +3,7 @@ import { DiskCheck } from "../disk/checks.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
 import { kernelFile } from "../disk/sources.ts"
 import { RustCheck } from "./call-watch.ts"
+import { clockFaults } from "./clock-faults.ts"
 import { Crate } from "./crates.ts"
 
 /** What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. */
@@ -142,7 +143,7 @@ const inPrograms: readonly DiskDefect[] = [
   {
     // As if what somebody has said about a file of their own were the system image's.
     name: "update-takes-any-file",
-    caughtBy: DiskCheck.STATE,
+    caughtBy: DiskCheck.GIVES,
     foundIn: "programs-take-no-names-from-others",
     file: Crate.MAKING,
     find: "mode.is(FileType::File) && mode.has(mode_flag::OF_IMAGE)",
@@ -292,7 +293,7 @@ const inPrograms: readonly DiskDefect[] = [
       "    if times.now == times.latest {\n        marked.put(modified, times.now);\n    } else {\n        marked.put(modified, row.modified().get());\n    }\n    marked.put(changed, times.latest);\n    marked.put(contents, times.latest);\n",
   },
 ]
-export const diskFaults = inPrograms.concat(inDiskWorker)
+export const diskFaults = inPrograms.concat(inDiskWorker, clockFaults)
 
 export const LOCKED_STAT = "page-checks-file-under-the-lock-in-typescript"
 /** These are in no module, but in the page's TypeScript that reads what the core says of a file. */

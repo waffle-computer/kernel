@@ -94,6 +94,7 @@ class OneRecord {
   step = (): boolean => false
   serveLoads = (): boolean => false
   learnRoom(): void {}
+  leftAnew(): void {}
 }
 
 export function serve(port: MessagePort, device: DiskSetup): void {
@@ -116,8 +117,8 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
   try {
     const look = await lookFirst()
     post({ here: true, lockName: await holdLife(life) })
-    device.spoken()
     if (!(await going)) return post({ otherLocks: true })
+    device.heard()
     const { file, giveBack: giveFirst } = await openOwn(look)(name, patience, tellStage)
     let giveBack = giveFirst
     await pause(device.workMs())

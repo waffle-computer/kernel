@@ -11,6 +11,7 @@ export const BUNDLED: Sources = {
   disk: at("/disk-worker.js"),
   display: at("/display-worker.js"),
   admission: at("/admission-worker.js"),
+  folder: at("/"),
   forkTool: () => at("/wafflify.wasm"),
   core: () => at(`/${CORE_FILE}`),
   laneCore: () => at(`/${LANES_FILE}`),

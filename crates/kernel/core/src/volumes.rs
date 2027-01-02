@@ -104,7 +104,13 @@ impl Room {
     /// Of any volume but the first.
     #[inline(always)]
     fn of_mounted(volume: i32) -> Room {
-        let row = VolumeId::at(volume as u32);
+        // The first row holds the budget of all tmpfs files together.
+        let budget = if volume == crate::memory_files::ANONYMOUS {
+            store::FIRST_VOLUME
+        } else {
+            volume
+        };
+        let row = VolumeId::at(budget as u32);
         if VolumeId::computed().is_some_and(|(computed, _)| computed == row) {
             return Room::none(Kind::Proc);
         }

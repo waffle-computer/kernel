@@ -13,6 +13,7 @@ import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
 import type { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
@@ -28,6 +29,7 @@ import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memor
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
+import { ProgramBytes } from "../../../../kernel/page/fork/program-bytes.ts"
 import type { World } from "../../world.ts"
 import { type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { pageTables } from "../page-store.ts"
@@ -294,6 +296,7 @@ export interface Made {
   readonly sent: readonly number[]
   /** Whom programs ask for files that come later. */
   readonly pending: Pending
+  readonly programBytes: ProgramBytes
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** The hashes of the programs that later pages will know. */
@@ -342,6 +345,14 @@ const programAt = (path: string): Order => ({
   mode: RUNNABLE,
   bytes: WASM,
 })
+/** No program here maps a file, so the page finds all bytes in the store. */
+const NO_PARTS: Parameters<typeof serveFiles>[1] = {
+  get: () => undefined,
+  request: () => Promise.resolve(Errno.IO),
+}
+const neverPublished = (): never => {
+  throw new Error("nobody has mapped this file")
+}
 /** What `prepare` begins is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
   programs: Readonly<Record<string, Behaviour>>,
@@ -355,6 +366,7 @@ export function makeRuntime(
   formatFiles(memory, at, Durable.NO)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const { page, files, core, beside } = pageTables(at, tables, lastCalls)
+  serveFiles(core, NO_PARTS, () => neverPublished)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
@@ -370,6 +382,7 @@ export function makeRuntime(
   worker.bring = bring
   const lanes = new FakeLanes(image)
   const compiled: string[] = []
+  const programBytes = new ProgramBytes()
   const placed: (readonly [number, readonly string[]])[] = []
   const remembered: string[] = []
   const machine: Machine = {
@@ -381,11 +394,12 @@ export function makeRuntime(
     serveGraphics: () => {},
     dropGraphics: () => {},
     openLanes: lanes.open,
-    async compileAhead(path) {
-      compiled.push(path)
+    async compileAhead(program) {
+      compiled.push(typeof program === "number" ? image.nameOf(program) : program)
       await Bun.sleep(1)
     },
     placeCopies: (...given) => void placed.push(given),
+    offerBytes: (...given) => programBytes.offer(...given),
     remember: ({ source }) => void remembered.push(hexOf(source)),
     packedProblem,
     stop: () => {
@@ -405,6 +419,7 @@ export function makeRuntime(
     sent,
     pending,
     placed,
+    programBytes,
     remembered,
     started: worker.started,
     get forkAnswer() {

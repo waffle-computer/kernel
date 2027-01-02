@@ -31,6 +31,9 @@ pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
 const _: () = assert!(STAGE_BYTES.is_power_of_two());
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
+// Each of the two masks for the search has a bit for every socket.
+const _: () =
+    assert!(area::SOCKET_MASK_WORDS * u32::BITS == crate::abi::layout::feature::MAX_SOCKETS as u32);
 
 row! {
     Area at area, area::BYTES, aligned 8 {
@@ -119,6 +122,9 @@ row! {
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;
+        /// Sockets that a search for lost ones has seen, and those whose queues it still has to look at, a bit each.
+        reached: [Own<u32>; area::SOCKET_MASK_WORDS as usize] = REACHED;
+        pending: [Own<u32>; area::SOCKET_MASK_WORDS as usize] = PENDING;
     }
 }
 impl Owner {

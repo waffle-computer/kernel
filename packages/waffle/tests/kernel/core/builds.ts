@@ -5,6 +5,7 @@
 import type { CoreModules, BytesOf } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { CORE_FILE, LANES_FILE, wordsOf } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas, Tables } from "../../../kernel/core/tables.ts"
 
@@ -46,7 +47,7 @@ export const buildOf =
 /** What a page loads, below the folder with all builds. */
 export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
 export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
-  [CORE_FILE, LANES_FILE].map((file) => `${folder}/${file}`),
+  [CORE_FILE, LANES_FILE, EXCHANGE_FILE].map((file) => `${folder}/${file}`),
 )
 /** No test has a Worker for programs with a higher number than 7. */
 export const AREAS: Areas = { workers: 8, hasDisk: true }

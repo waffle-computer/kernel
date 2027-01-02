@@ -8,7 +8,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../engine.ts"
-import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
+import { Browser, Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { FILES_GONE, TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import { type DiskSetup, type PageSetup, WORKSPACE } from "./protocol.ts"
@@ -28,6 +28,8 @@ export interface Programs {
 const LEAVE_MS = 22_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
 const REST_MS = 4000
+/** Long enough for a start, and for a save. */
+const ANEW_MS = 5000
 
 export class Site {
   readonly browser: Browser
@@ -52,6 +54,10 @@ export class Site {
       refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
       deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
+      refusesAnswer: (client, error) => this.ownerOf(client).isRefusedAnswer(client, error),
+      readsSign: (client) => {
+        if (!this.pageNamed(client)) this.ownerOf(client).readsSign(client)
+      },
       asksForAll: (client) => {
         if (!isChromium(engine)) return
         const asker = this.pageNamed(client)
@@ -181,13 +187,18 @@ export class Site {
     const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
     const device: DiskSetup = {
       workMs: () => this.msOf("work"),
-      saving: (isSaving) => tab.saves(isSaving, this.now),
-      spoken: () => void (tab.hasDiskSpoken = true),
+      saving: (isSaving) => {
+        tab.saves(isSaving, this.now)
+        // The timer in OneRecord stands for a synchronous call. CloseAll cannot interrupt it.
+        if (browser.engine === Engine.Firefox) browser.sleeps(worker, isSaving)
+      },
+      heard: () => void (tab.hasHeardDisk = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
-    tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
+    tab.hasHeardDisk = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     tab.isRefusedByChance = undefined
+    tab.forgetsSign()
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
     )
@@ -280,6 +291,8 @@ export class Site {
   }
   private stop(tab: Tab): void {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
+    // It stops only a page that it keeps for the way back.
+    if (this.browser.engine === Engine.Firefox && !tab.isKept) return
     tab.isStoppedAt(this.now)
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
@@ -300,6 +313,8 @@ export class Site {
   }
   async keep(tab: Tab): Promise<void> {
     if (!tab.isSeen || !tab.isRunning) return
+    // Firefox excludes a page with active Web Locks (including its Workers') from the back-forward cache.
+    if (this.browser.engine === Engine.Firefox && tab.hasLocks) return this.close(tab)
     tab.isKept = true
     const { timesShown } = tab
     await this.leavePage(tab, true)
@@ -315,10 +330,13 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
-  /** One that is ended before it has said a word is missed only after 20 s, as `start-limit.ts` says. That isn't played here. */
+  /**
+   * One that is ended before its page has heard of it is missed only after 20 s, see `OwnDisk.look`. That isn't played here, and neither is
+   * the moment after it, until the Worker has the page's answer.
+   */
   crashDisk(tab: Tab): void {
     const worker = tab.page.workers.find(({ actor, isEnding }) => !isEnding && actor.alive)
-    if (!worker || !tab.hasDiskSpoken) return
+    if (!worker || !tab.hasHeardDisk) return
     tab.hasCrashed = true
     this.browser.killWorker(worker)
   }
@@ -330,9 +348,10 @@ export class Site {
   }
   clear(): void {
     if (this.browser.isClearing) return
-    for (const tab of this.open) tab.hasClearBegun = tab.hasRuntimeClearBegun = true
+    for (const tab of this.open) tab.clearBegins()
     this.browser.clear(() => {
       this.world.note(FILES_GONE)
+      if (this.browser.engine === Engine.Firefox) this.world.sometimes(Witness.FIREFOX_CLEAR)
       for (const tab of this.open) tab.isCleared()
     })
   }
@@ -380,6 +399,17 @@ export class Site {
       this.checkLeft(tab)
       this.rules.hasLeft(tab)
     }
+  }
+  /** The others have left. What one of them was excused for may not keep the next one from its volume. */
+  async startsAnew(): Promise<void> {
+    const tab = this.openTab({ name: "anew", parks: false, isNewer: false }, false)
+    await this.pause(ANEW_MS)
+    this.write(tab)
+    await this.pause(ANEW_MS)
+    const hasSaved = tab.leads && tab.isReady && tab.savedChanges > 0
+    const cause = "a tab opened after a start that the browser refused doesn't start and save"
+    this.world.always(Rule.SETTLES, hasSaved, cause, tab.describe())
+    await this.leave(tab, false)
   }
   private checkLeft({ page, name, listened }: Tab): void {
     const { timers, ports } = this.world.resources(page.actor as Actor)
