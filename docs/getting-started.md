@@ -2,7 +2,7 @@
 
 Run a small WASI command in a Vite app. You need a browser with module
 Workers, shared memory and WebAssembly JavaScript Promise Integration (JSPI).
-Check [release status](status.md) if you have programs built for an earlier kernel.
+See [release status](status.md) for the supported calls.
 
 ## 1. Install
 
@@ -74,16 +74,17 @@ needs it. This example ends the session as soon as the command finishes.
 
 ## 4. Run a released program
 
-A [program release](program-release.md) has `grep`, Bash, Git, Python and others, already prepared.
-On 2027-01-02 this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@0.0.215`
-and `programs-v0.0.44`. [Match the two](reference/compatibility.md) when you use other versions.
+This example uses `@waffle-os/runtime@0.0.215` to run a pipeline with GNU grep and Bash
+from `programs-v0.0.45`.
+The [program release](program-release.md) includes both programs and their preparation receipts.
+Check the [version matrix](reference/compatibility.md) when choosing a runtime and program set.
 This module replaces the one from section 3.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime"
 import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/"
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/"
 const catalog = await (await fetch(new URL("catalog.json", release))).json()
 const packages = ["grep", "bash"].map((name) => {
   const [program] = catalog.families.find((family: { name: string }) => family.name === name).programs
@@ -121,7 +122,7 @@ Don't pass an empty list for a program that has some: Waffle refuses it.
 
 The example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check it
 before you parse the file. Then check the host interface and each file's size and hash, as in
-[the release format](program-release.md#release-format-waffle-program-release6).
+[the release format](program-release.md#release-format-waffle-program-release7).
 
 ## Persistence and browser support
 
@@ -143,5 +144,5 @@ See [Run Waffle on Node or Bun](guides/node-host.md) for programs, the end of a 
 
 - [Run an installed Wasm command](guides/run-an-installed-command.md): stream stdin and stdout, send signals, and set deadlines.
 - [Persist the filesystem](guides/persist-the-filesystem.md): persist files across reloads.
-- [Programs and userland](programs.md): browse `@waffle-os/base` and opt-in packages such as `git-wasi`, `python`, `jq`, `awk`, and `bsdtar`.
+- [Programs and userland](programs.md): choose base commands, a shell or individual programs.
 - [How Waffle works](concepts.md), [Architecture and package map](architecture.md), [Host ABI](host-abi.md), and [Troubleshooting](troubleshooting.md).

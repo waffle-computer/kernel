@@ -417,7 +417,7 @@ export const CASES: Record<string, Case> = {
     await place.sh("rm -r /tmp/asked")
   },
   "locks on files, and FIFOs": async (place) => {
-    same(await place.sh("file"), "file: right\n")
+    same(await place.sh("file-locks"), "file-locks: right\n")
   },
   ...Object.fromEntries(
     Object.entries(WRITERS).map(([name, wanted]): [string, Case] => [

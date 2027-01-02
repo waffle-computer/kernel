@@ -365,8 +365,9 @@ testReleased(
 testReleased("a program gets its memory only when the page has counted it", async () => {
   const memory = { ...LIMITS, spare: 0 }
   const host = await bootReleased({ memory, checked: true })
+  // The version query fits in the initial pages. Loading the terminal description can grow memory.
   const clear = () =>
-    run(host, { argv: ["/usr/bin/clear"], env: ENV, cwd: "/work", stdout() {}, stderr() {} })
+    run(host, { argv: ["/usr/bin/clear", "-V"], env: ENV, cwd: "/work", stdout() {}, stderr() {} })
   /** Whoever starts it hears that there is no memory. Nothing of it has run then. */
   const isRefused = async (): Promise<void> => {
     const why: unknown = await clear().catch((error: unknown) => error)

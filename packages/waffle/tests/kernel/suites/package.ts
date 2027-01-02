@@ -13,7 +13,7 @@ const GLOBAL = "app"
 /** Each of them looks at many small things, and says at the end that all were right. */
 const GUESTS = {
   net: "sockets",
-  file: "FIFOs and locks on files",
+  "file-locks": "FIFOs and locks on files",
   wait: "epoll, timers, events and signals as files",
   watch: "watching files",
 } as const

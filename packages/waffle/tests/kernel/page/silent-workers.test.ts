@@ -87,9 +87,16 @@ afterEach(() => {
   errors.mockRestore()
 })
 
+// Keep local file I/O outside the short clock for a silent Worker. The silent-core case supplies its own source.
+const { core } = chosenCore
+const address = core.addressOf(CORE_FILE)
+const ready = await core.getModule(address)
 const boot = (options: Partial<SystemOptions> = {}): Promise<System> =>
   System.boot({
-    ...chosenCore,
+    core: {
+      ...core,
+      getModule: async (file) => (file === address ? ready : core.getModule(file)),
+    },
     locks,
     startLimit: { limitMs: LIMIT_MS },
     // Nobody saves anything here.

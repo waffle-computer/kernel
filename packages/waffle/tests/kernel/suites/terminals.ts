@@ -11,7 +11,7 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
 }
 const LIMIT_MS = 40_000
 const ADDED =
-  "file many names net outside term wait watch writers writers-threaded kilo more".split(" ")
+  "file-locks many names net outside term wait watch writers writers-threaded kilo more".split(" ")
 
 async function terminals(run: TestRun): Promise<void> {
   const { part } = run.plan

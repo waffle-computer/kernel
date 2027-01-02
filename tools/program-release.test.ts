@@ -59,19 +59,42 @@ test("SMOKE_RELEASE pins an exact 64-hex catalog digest on packages.waffleos.dev
   )
 })
 
-test("fetchPinnedCatalog rejects a correctly hashed catalog with the old payload schema", async () => {
-  const bytes = new TextEncoder().encode(
-    JSON.stringify({
-      schema: "waffle-program-release/4",
-      tag: SMOKE_RELEASE.tag,
-      assetBase: SMOKE_RELEASE.assetBase,
-      runtime: { waffleHostInterface: SMOKE_RELEASE.hostInterface },
-      families: [],
-    }),
-  )
+const CATALOG = {
+  schema: "waffle-program-release/7",
+  tag: SMOKE_RELEASE.tag,
+  assetBase: SMOKE_RELEASE.assetBase,
+  runtime: { waffleHostInterface: SMOKE_RELEASE.hostInterface },
+  baseFamilies: ["coreutils"],
+  shellFamilies: ["coreutils", "dash"],
+  families: ["coreutils", "dash", "jq"].map((name) => ({
+    name,
+    programs: [],
+    artifacts: [],
+    payloads: [],
+  })),
+}
+/** What the reader says to this catalog with some fields changed, when its bytes are those that somebody asked for. */
+function readCatalogWith(changed: object = {}) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...CATALOG, ...changed }))
   const fetchImpl = (async () => new Response(bytes)) as unknown as typeof fetch
-  await assert.rejects(
-    fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) }),
-    /catalog schema/,
-  )
+  return fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) })
+}
+
+test("fetchPinnedCatalog takes a catalog of version 7 and refuses the version before", async () => {
+  assert.deepEqual(await readCatalogWith(), CATALOG)
+  await assert.rejects(readCatalogWith({ schema: "waffle-program-release/6" }), /catalog schema/)
 })
+
+for (const group of ["baseFamilies", "shellFamilies"]) {
+  const noList = new RegExp(`${group} must be a list of families`)
+  for (const [what, value, refusal] of [
+    ["is missing", undefined, noList],
+    ["is not a list", "coreutils", noList],
+    ["is empty", [], noList],
+    ["names an unknown family", ["coreutils", "zsh"], new RegExp(`${group} names families`)],
+    ["holds something else than names", [["coreutils"]], new RegExp(`${group} names families`)],
+  ] as const)
+    test(`fetchPinnedCatalog refuses a catalog whose ${group} ${what}`, async () => {
+      await assert.rejects(readCatalogWith({ [group]: value }), refusal)
+    })
+}
