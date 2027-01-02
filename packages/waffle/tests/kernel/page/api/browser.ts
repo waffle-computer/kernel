@@ -16,6 +16,7 @@ import { lostCopiesCases } from "./catalog/lost-copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
 import { rememberedCases } from "./catalog/remembered-cases.ts"
 import { streamingCases } from "./catalog/streaming-cases.ts"
+import { streamFailureCases } from "./catalog/stream-failure-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { lateFileCases } from "./late-files/cases.ts"
@@ -64,6 +65,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
     lostCopiesCases,
     rememberedCases,
     streamingCases,
+    streamFailureCases,
   ),
   commands: commandCases,
   files: filesCases,

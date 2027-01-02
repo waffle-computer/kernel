@@ -1,5 +1,5 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
-import { stream } from "../../../kernel/page/api/catalog/stream.ts"
+import { compileFrom, stream } from "../../../kernel/page/api/catalog/stream.ts"
 import { compilePrepared } from "../../../kernel/worker/compile.ts"
 import { build } from "../worker/module.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
@@ -537,6 +537,7 @@ test("ending the Worker compiling a stream rejects its call and closes the sourc
       new Response(body),
       output,
       new AbortController().signal,
+      "/tool",
     ).catch(String)
     expect(worker.asked.at(-1)?.op).toBe("compileStream")
     await system.kill(HOME)
@@ -567,6 +568,42 @@ test("a later Worker gets the numbered module after older files have been evicte
     await joining
     expect(setup.knownFiles.length).toBeLessThan(files)
     expect(setup.known).toEqual([program])
+  } finally {
+    await system.stop()
+  }
+})
+
+test("a streamed load retries once in another Worker after losing its compiler", async () => {
+  const booting = boot({ workers: 2, startLimit: { limitMs: PATIENT_MS } })
+  const first = await started(workers, 1)
+  first.says(READY)
+  const system = await booting
+  try {
+    const joining = system.start(HOME + 1)
+    const second = await started(workers, 2)
+    second.says(READY)
+    await joining
+    let loads = 0
+    const load = async () => {
+      loads++
+      return new Uint8Array(8)
+    }
+    const output = { bytes: 8, sha256: "0".repeat(64) }
+    const compiled = compileFrom(
+      system.compiler,
+      load,
+      "/tool",
+      output,
+      new AbortController().signal,
+    )
+    while (!first.asked.length) await Bun.sleep(1)
+    await system.kill(HOME)
+    while (!second.asked.length) await Bun.sleep(1)
+    const source = build({ functions: [{ export: "_start", code: [] }], pages: 1 })
+    const value = await compilePrepared(source)
+    second.says({ id: second.asked[0]!.id, value })
+    expect(await compiled).toBe(value)
+    expect(loads).toBe(2)
   } finally {
     await system.stop()
   }

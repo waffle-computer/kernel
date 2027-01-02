@@ -62,7 +62,9 @@ return a `Response` with a body that reports progress, or a `Uint8Array`.
 For a program without an adapter or `fork`, the Worker checks the size and SHA-256
 before the program can run. The workspace file can stay empty of data until a
 command reads it. That read calls the source again, so return the same bytes
-each time. A program that still needs a rewrite uses a buffer during preparation.
+each time. Even a read before the first start can trigger two downloads, one to
+compile the program and one to fill its file. A program that still needs a rewrite
+uses a buffer during preparation.
 
 ## Bound URL downloads and cancel loading
 

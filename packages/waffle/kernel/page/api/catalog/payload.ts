@@ -1,12 +1,12 @@
 /**
- * The bytes of one program, for all of its paths. Nobody knows what they are before they are loaded, so each file first awaits
- * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
+ * One load for all names of an installed program. A new file first awaits a private source so that
+ * the page can check the program before a Worker ever runs it. Saved names can already have its digest.
  */
 import { ownBytes } from "../../../../core/own-bytes.ts"
 import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
-import { NONE } from "../../../tables/layout.ts"
+import { Errno, NONE } from "../../../tables/layout.ts"
 import { SOURCE_WORDS, type Stat as StoreStat } from "../../../tables/files.ts"
 import type { PageAdapter } from "../../../lane/adapters.ts"
 import { CannotBring } from "../../../late/pending.ts"
@@ -18,8 +18,9 @@ import type { Supplies } from "../../own/supplies.ts"
 import type { EndOffer } from "../../fork/program-bytes.ts"
 import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
-import { stream } from "./stream.ts"
-import { check, type Input, isScript, type Load, NotRunnable, readReceipt, whole } from "./loads.ts"
+import { Readers } from "./readers.ts"
+import { type Compiler, compileFrom, Refused } from "./stream.ts"
+import { check, discard, isScript, type Load, NotRunnable, readReceipt, whole } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 import type { ProgramPlan } from "./plan.ts"
 import { vouchFor } from "./vouching.ts"
@@ -58,6 +59,8 @@ export class Payload {
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
   private isLoaded = false
+  private readonly readers = new Readers()
+  private streamed: { contents: Contents; receipt: PreparedReceipt; compiler: Compiler } | undefined
   isCompiled = false
   /** Its last preload was refused, although its bytes may be there. */
   private isRefused = false
@@ -79,13 +82,37 @@ export class Payload {
     this.answerFor(this.unknown)
   }
 
+  /** A moved file from an earlier visit can already be waiting for the digest, under another name. */
+  offerDigest(compiler: Compiler): void {
+    const {
+      receipt,
+      adapter,
+      paths: [path],
+    } = this.plan
+    if (adapter || !receipt) return
+    let prepared: PreparedReceipt
+    try {
+      prepared = readReceipt(path, receipt)
+    } catch {
+      // A bad receipt is reported at load time, like the other program errors.
+      return
+    }
+    // Programs that fork need their bytes again to make copies of their functions.
+    if (prepared.fork !== null || prepared.copies?.length) return
+    const { output } = prepared
+    const contents = { source: wordsOf(output.sha256), size: output.bytes }
+    this.streamed = { contents, receipt: prepared, compiler }
+    this.answerFor(contents)
+  }
   /** Loads the program for all of its files. All who want it share this, and after a failure the next one tries again. */
   load(): Promise<void> {
     if (this.closing.signal.aborted) return Promise.reject(uninstalled())
     if (this.loading) return this.loading
     const loading = this.run()
     this.loading = loading
-    loading.catch(() => (this.loading = undefined))
+    loading.catch((error: unknown) => {
+      if (!(error instanceof Refused)) this.loading = undefined
+    })
     return loading
   }
   /** The same for somebody who wants to run it under its own name. */
@@ -103,7 +130,10 @@ export class Payload {
     this.tell({ kind: ProgramLoadKind.ERROR, error })
   }
   /** Loads nothing any more, and tells a load that goes on to stop. */
-  readonly stop = (): void => this.closing.abort(uninstalled())
+  readonly stop = (): void => {
+    this.closing.abort(uninstalled())
+    this.readers.stop()
+  }
   /** The same, and settles when that load has ended. It ends soon, also when the app never answers. */
   async close(): Promise<void> {
     this.stop()
@@ -122,14 +152,8 @@ export class Payload {
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
       signal.throwIfAborted()
-      const {
-        receipt,
-        paths: [path],
-      } = this.plan
-      const prepared = receipt === undefined ? undefined : readReceipt(path, receipt)
-      const [lanes, input] = await this.gather(attempt.signal)
-      signal.throwIfAborted()
-      await this.install(input, lanes, prepared, attempt.signal)
+      if (this.streamed) await this.compile(this.streamed, attempt.signal)
+      else await this.buffer(attempt.signal)
       signal.throwIfAborted()
       this.isLoaded = true
       this.tell({ kind: ProgramLoadKind.LOADED })
@@ -160,8 +184,31 @@ export class Payload {
     }
   }
   /** Side by side. When one fails, this load doesn't wait for the other, which may never come. */
-  private gather(signal: AbortSignal): Promise<[Lanes | undefined, Input]> {
-    return Promise.all([this.openLanes(signal), this.plan.load(signal)])
+  private async buffer(signal: AbortSignal): Promise<void> {
+    const {
+      receipt,
+      paths: [path],
+      load,
+    } = this.plan
+    const prepared = receipt === undefined ? undefined : readReceipt(path, receipt)
+    const input = load(signal)
+    try {
+      const [lanes, answer] = await Promise.all([this.openLanes(signal), input])
+      signal.throwIfAborted()
+      if (
+        !lanes &&
+        prepared?.fork === null &&
+        prepared.copies?.length &&
+        (await this.parts).compiler
+      )
+        throw new NotRunnable(path, "has addresses for fork but never forks")
+      const bytes = await whole(answer, signal)
+      signal.throwIfAborted()
+      await this.put(bytes, lanes, prepared)
+    } catch (error) {
+      void input.then(discard, () => {})
+      throw error
+    }
   }
   /** Nothing for a program like any other. No file may have an adapter before there is a Worker that can start it. */
   private openLanes(signal: AbortSignal): Promise<Lanes | undefined> {
@@ -171,31 +218,27 @@ export class Payload {
       : Promise.resolve(undefined)
     return unlessAborted(opening, signal)
   }
-  private async install(
-    input: Input,
-    lanes: Lanes | undefined,
-    prepared: PreparedReceipt | undefined,
+  private async compile(
+    { contents, receipt, compiler }: NonNullable<Payload["streamed"]>,
     signal: AbortSignal,
   ): Promise<void> {
-    const [path] = this.plan.paths
     const parts = await this.parts
-    const { compiler, image } = parts
-    // Programs that fork need their bytes again to make copies of their functions.
-    if (!compiler || lanes || prepared?.fork !== null)
-      return this.put(await whole(input, signal), lanes, prepared)
-    if (prepared.copies?.length)
-      throw new NotRunnable(path, "has addresses for fork but never forks")
-    const { output } = prepared
-    const compiled = await stream(compiler, input, output, signal).catch((cause: unknown) => {
+    const { image } = parts
+    const {
+      load,
+      paths: [path],
+    } = this.plan
+    const { source, size } = contents
+    const own = image.find(source)
+    const inImage = own !== NONE && image.sizeOf(own) === size
+    if (!inImage && image.vouched.compiledAt(source, size) === NONE) {
+      const compiled = await compileFrom(compiler, load, path, receipt.output, signal)
       signal.throwIfAborted()
-      throw new NotRunnable(path, `could not be loaded: ${String(cause)}`, { cause })
-    })
-    signal.throwIfAborted()
-    const contents = { source: wordsOf(output.sha256), size: output.bytes }
-    const id = vouchFor(parts, contents, prepared)
-    if (id === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
-    compiler.share({ ...compiled, id })
-    if (id >= image.entries.length) image.vouched.compiled(id)
+      const id = vouchFor(parts, contents, receipt)
+      if (id === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
+      compiler.share({ ...compiled, id })
+      if (id >= image.entries.length) image.vouched.compiled(id)
+    }
     this.isCompiled = true
     await this.give(contents, undefined)
   }
@@ -295,15 +338,16 @@ export class Payload {
     this.forget.set(contents, this.supplies.add(source, this.bring, size !== UNKNOWN_SIZE))
   }
   /**
-   * To a program, bytes that the page refuses are a file that can't be read. After `ENOEXEC` a shell would read the file as
-   * a script, and that could be the next load, with other bytes. Only `onLoad` hears why.
+   * A failed download is a read error. Only a permanent refusal of verified code returns ENOEXEC.
+   * A shell may then try to read the same file as a script.
    */
-  private readonly bring = async (source: Int32Array): Promise<Uint8Array> => {
+  private readonly bring = async (source: Int32Array, signal: AbortSignal): Promise<Uint8Array> => {
     try {
       return isSameSource(source, this.unknown.source)
         ? await this.first()
-        : await this.again(source)
+        : await this.again(source, signal)
     } catch (error) {
+      if (error instanceof Refused) throw new CannotBring(Errno.NOEXEC)
       throw error instanceof KernelError ? new CannotBring(error.errno) : error
     }
   }
@@ -313,13 +357,34 @@ export class Payload {
     return NOTHING
   }
   /** The bytes for another path, or for a file that did not get them because a load failed near its end. */
-  private async again(source: Int32Array): Promise<Uint8Array> {
+  private async again(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
+    if (this.streamed) {
+      this.closing.signal.throwIfAborted()
+      return this.readers.read(signal, (stop) => this.readStreamed(source, stop))
+    }
     const bytes = this.bytes ?? (await this.read(source))
     if (bytes) return bytes
-    if (this.isCompiled) return this.reload(source, this.closing.signal)
     if (this.isLoaded) this.loading = undefined
     await this.load()
     return (await this.read(source)) ?? NOTHING
+  }
+  /** A moved file may be the first use of these bytes in this runtime. */
+  private async readStreamed(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
+    const present = await this.read(source)
+    signal.throwIfAborted()
+    if (present) return present
+    const bytes = await this.reload(source, signal)
+    signal.throwIfAborted()
+    if (this.isCompiled) return bytes
+    const { contents, receipt } = this.streamed!
+    const parts = await this.parts
+    const [path] = this.plan.paths
+    check(path, bytes, { source, size: bytes.length }, receipt)
+    const problem = parts.packedProblem(bytes, receipt.copies)
+    if (problem) throw new NotRunnable(path, problem)
+    if (vouchFor(parts, contents, receipt) === NONE)
+      throw new NotRunnable(path, "is one more than the kernel can know")
+    return bytes
   }
   /** From one of the files. Programs can write to those, also while the page reads, so only the hash says that these are the bytes. */
   private async read(source: Int32Array): Promise<Uint8Array | undefined> {

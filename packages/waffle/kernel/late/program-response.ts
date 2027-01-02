@@ -34,3 +34,17 @@ export function piecesOf(source: ReadableStreamDefaultReader<Uint8Array> | Uint8
 /** The page sends one of these for each request from the compiler. */
 export const End = { DONE: "done", STOP: "stop" } as const
 export type Piece = Uint8Array | (typeof End)[keyof typeof End]
+
+/** Ordinary load errors cross the Worker boundary without the Worker's stack or diagnostic log. */
+export const Failure = {
+  DOWNLOAD: "download",
+  TYPE: "type",
+  RANGE: "range",
+  INVALID: "invalid",
+  REFUSED: "refused",
+} as const
+export interface StreamFailure {
+  readonly failure: (typeof Failure)[keyof typeof Failure]
+  readonly message: string
+}
+export class WorkerEnded extends Error {}

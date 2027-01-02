@@ -222,14 +222,16 @@ export class Installer {
   // The change
 
   private async place(installed: Installed, signal: AbortSignal | undefined): Promise<void> {
-    const [{ places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
-    for (const { paths, payload } of installed.entries)
+    const [{ places, compiler }] = await Promise.all([this.parts, this.page.afterFileCalls()])
+    for (const { paths, payload } of installed.entries) {
+      if (compiler) payload.offerDigest(compiler)
       for (const path of paths) {
         this.page.ending.mustGoOn()
         if (signal?.aborted) throw cancelled()
         if (await places.take(path, payload.unknown)) installed.made.push(path)
         else installed.kept.push({ path, payload })
       }
+    }
   }
   /** Answers what went wrong. Whatever does, the other steps are done, and nobody gets the paths before the last one. */
   private async uninstall({ entries, hooks, made, kept }: Installed): Promise<unknown[]> {

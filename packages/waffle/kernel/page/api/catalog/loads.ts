@@ -42,7 +42,17 @@ export function loadOf({ path, wasm, source, script, maxDownloadBytes }: Origin)
 /** What a function of the app answers. It may never do that, so nobody waits for it once `signal` is aborted. */
 async function answerOf(source: Ask, signal: AbortSignal): Promise<unknown> {
   const ask = async (): Promise<unknown> => source(signal)
-  return unlessAborted(ask(), signal)
+  const answer = ask()
+  try {
+    return await unlessAborted(answer, signal)
+  } catch (error) {
+    void answer.then(discard, () => {})
+    throw error
+  }
+}
+/** The app may answer even after cancellation. No reader will take this body. */
+export function discard(input: unknown): void {
+  if (input instanceof Response && !input.body?.locked) void input.body?.cancel().catch(() => {})
 }
 async function bytesFrom(source: Ask, signal: AbortSignal): Promise<Input> {
   const bytes = await answerOf(source, signal)

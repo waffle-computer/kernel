@@ -1,4 +1,5 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
+import { Readers } from "../../../../../kernel/page/api/catalog/readers.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
@@ -146,4 +147,22 @@ test("a program that was moved before anybody ran it has no bytes, and a read sa
   expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
   expect(await filesystem.readFile("/bin/tool")).toEqual(BYTES)
   expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
+})
+
+test("one cancelled reader leaves a shared program download to the other reader", async () => {
+  const readers = new Readers()
+  const waiting = Promise.withResolvers<Uint8Array>()
+  const signals: AbortSignal[] = []
+  const load = (signal: AbortSignal) => {
+    signals.push(signal)
+    return waiting.promise
+  }
+  const stop = new AbortController()
+  const first = failureOf(readers.read(stop.signal, load))
+  const second = readers.read(new AbortController().signal, load)
+  stop.abort()
+  expect(await first).toBe(stop.signal.reason)
+  expect(signals.map((signal) => signal.aborted)).toEqual([false])
+  waiting.resolve(BYTES)
+  expect(await second).toBe(BYTES)
 })

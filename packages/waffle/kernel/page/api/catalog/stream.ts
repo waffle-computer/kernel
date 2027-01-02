@@ -2,9 +2,17 @@
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
 import type { PreparedIdentity } from "../../../../core/wasi/prepared-receipt.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
-import { checkResponse, type Download, End, piecesOf } from "../../../late/program-response.ts"
+import {
+  checkResponse,
+  type Download,
+  End,
+  piecesOf,
+  Failure,
+  type StreamFailure,
+  WorkerEnded,
+} from "../../../late/program-response.ts"
 import type { Compiled } from "../../../worker/program.ts"
-import type { Input } from "./loads.ts"
+import { NotRunnable, type Input, type Load } from "./loads.ts"
 
 export interface Compiler {
   compile(
@@ -12,8 +20,45 @@ export interface Compiler {
     port: MessagePort,
     url: Download | undefined,
     signal: AbortSignal,
-  ): Promise<Compiled>
+  ): Promise<Compiled | StreamFailure>
   share(program: Compiled): void
+}
+
+/** The verified module itself cannot run. The next exec would get the same refusal. */
+export class Refused extends NotRunnable {}
+export async function compileFrom(
+  compiler: Compiler,
+  load: Load,
+  path: string,
+  output: PreparedIdentity,
+  signal: AbortSignal,
+): Promise<Compiled> {
+  for (let attempt = 0; ; attempt++) {
+    const input = await load(signal)
+    try {
+      return await stream(compiler, input, output, signal, path)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof WorkerEnded) || attempt > 0) throw error
+    }
+  }
+}
+
+function resultOf(result: Compiled | StreamFailure, path: string): Compiled {
+  if (!("failure" in result)) return result
+  const { failure, message } = result
+  switch (failure) {
+    case Failure.INVALID:
+      throw new NotRunnable(path, message)
+    case Failure.REFUSED:
+      throw new Refused(path, message)
+    case Failure.RANGE:
+      throw new RangeError(message)
+    case Failure.TYPE:
+      throw new TypeError(message)
+    case Failure.DOWNLOAD:
+      throw new Error(message)
+  }
 }
 
 export async function stream(
@@ -21,6 +66,7 @@ export async function stream(
   input: Input,
   output: PreparedIdentity,
   signal: AbortSignal,
+  path: string,
 ): Promise<Compiled> {
   const { port1, port2 } = new MessageChannelConstructor()
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
@@ -36,7 +82,7 @@ export async function stream(
     else url = input
     signal.throwIfAborted()
     const compiling = compiler.compile(output, port2, url, signal)
-    return await unlessAborted(Promise.race([compiling, failed.promise]), signal)
+    return resultOf(await unlessAborted(Promise.race([compiling, failed.promise]), signal), path)
   } catch (error) {
     port1.postMessage(End.STOP)
     void reader?.cancel().catch(() => {})

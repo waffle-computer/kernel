@@ -5,7 +5,8 @@ import { admit } from "../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import type { Program } from "../../../kernel/worker/program.ts"
 import { bootWith } from "../check.ts"
-import { NONE } from "../../../kernel/tables/layout.ts"
+import { HostSignals } from "../host-signals.ts"
+import { NONE, P, Signal } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { keyOfFile, sceneOf } from "../scene.ts"
@@ -154,8 +155,14 @@ test("a pending program waits for its numbered module and keeps it through file 
   expect(vouched.add(source, size)).toBe(id)
   scene.make([{ kind: Making.LATER, path, source, size, mode: 0o755, isOfImage: true }])
   const begin = () => run(host, { argv: [path], env: ENV, stdout: () => {}, stderr: () => {} })
-  const first = begin()
+  const killed = begin()
   const program = host.programs.of(id)
+  while (!program.waiting.length) await Bun.sleep(1)
+  const pid = host.kernel.proc(program.waiting[0]!, P.Pid)
+  new HostSignals(host.kernel).kill(pid, Signal.KILL)
+  expect((await killed).signal).toBe(Signal.KILL)
+  expect(program.waiting).toEqual([])
+  const first = begin()
   while (!program.waiting.length) await Bun.sleep(1)
   host.learn(compiled)
   const exited = { code: 0, signal: 0 }

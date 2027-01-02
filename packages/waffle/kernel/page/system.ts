@@ -1,4 +1,5 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
+import { WorkerEnded, type StreamFailure } from "../late/program-response.ts"
 import type { Compiler } from "./api/catalog/stream.ts"
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
@@ -202,6 +203,7 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+const COMPILER_LOOKS = 48
 /** The Worker that answers lanes ends what was killed at once. When it has not after so many looks, it never will. */
 const DEAF_LOOKS = 20
 const SAVE_LIMIT_MS = 10_000
@@ -218,7 +220,7 @@ const STUCK_AT_END =
   "A Worker stopped in the middle of a change and did not end in time. Changes since the last completed save are lost. " +
   "Reload the page before you open the workspace again."
 const startFailed = (number: number): Error => new Error(`Worker ${number} could not be started`)
-const workerEnded = (number: number): Error => new Error(`Worker ${number} was ended`)
+const workerEnded = (number: number): Error => new WorkerEnded(`Worker ${number} was ended`)
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
   errno: Errno.EIO,
@@ -854,10 +856,22 @@ export class System {
   }
   /** The compiler hasn't adopted the result. Send the numbered module back to it as well. */
   readonly compiler: Compiler = {
-    compile: (output, port, url, signal) =>
-      this.call<Compiled>("compileStream", [output, port, url], undefined, this.anyNumber, signal, [
-        port,
-      ]),
+    compile: async (output, port, url, signal) => {
+      // A lost home Worker gives up its number only after burial. A replacement can take the call as soon as it joins.
+      for (let left = COMPILER_LOOKS; left > 0 && !this.remotes.has(this.anyNumber); left--) {
+        if (this.isEnding || !this.lost.has(HOME)) break
+        signal.throwIfAborted()
+        await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
+      }
+      return this.call<Compiled | StreamFailure>(
+        "compileStream",
+        [output, port, url, this.options.host.checked],
+        undefined,
+        this.anyNumber,
+        signal,
+        [port],
+      )
+    },
     share: (compiled) => this.share(compiled, NONE),
   }
   private share(compiled: Compiled, from: number, bytes?: Uint8Array): void {

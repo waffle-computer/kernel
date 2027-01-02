@@ -12,7 +12,7 @@ const PATH = "/opt/streamed"
 const PRINTED = PATH + " a\n"
 const NAME = "streamed"
 
-async function tool() {
+export async function tool() {
   const { bytes: raw, receipt } = await builtProgram("prepared")
   const unexpected = (): never => {
     throw new Error("this program never forks")
@@ -20,11 +20,11 @@ async function tool() {
   const { bytes } = pack(raw, unexpected, { id: NAME, hash: unexpected })
   const output = { bytes: bytes.length, sha256: await digestOf(bytes) }
   const prepared = { ...receipt, output }
-  const pkg = (source: () => Response, expected = output) => ({
+  const pkg = (source: (signal: AbortSignal) => Response, expected = output) => ({
     name: NAME,
     programs: [{ path: PATH, source, prepared: { ...prepared, output: expected } }],
   })
-  return { bytes, output, pkg }
+  return { bytes, output, pkg, prepared }
 }
 
 /** A known size hides the pending flag from stat. Inspect what the workspace would save. */
@@ -110,7 +110,7 @@ export const streamingCases: readonly PageCase[] = [
   },
   {
     name: "a streamed program rejects a wrong hash, excess bytes, a cut-off body and a failed body, then retries",
-    right: [true, true, true, true, PRINTED, 5],
+    right: [true, true, true, "lost connection", PRINTED, 5],
     async got(place) {
       const { bytes, pkg } = await tool()
       const changed = bytes.slice()
@@ -135,7 +135,7 @@ export const streamingCases: readonly PageCase[] = [
         refusals.push(
           await programs.preload(NAME).then(
             () => false,
-            (error: unknown) => error instanceof NotRunnable,
+            (error: unknown) => error instanceof NotRunnable || (error as Error).message,
           ),
         )
       return [...refusals, await runIn(place, PATH), loads]
