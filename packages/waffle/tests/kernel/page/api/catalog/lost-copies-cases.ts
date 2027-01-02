@@ -147,7 +147,7 @@ export const lostCopiesCases: readonly PageCase[] = [
       const { programs, name } = await server.packageOf()
       const [program] = programs
       const asked = Promise.withResolvers<void>()
-      const source = async (stop: AbortSignal): Promise<Uint8Array> => {
+      const source = async (stop: AbortSignal): Promise<Uint8Array | Response> => {
         const bytes = await program!.source!(stop)
         if (server.loads === 1) return bytes
         asked.resolve()
