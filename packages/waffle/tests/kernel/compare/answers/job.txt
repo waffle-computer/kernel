@@ -38,12 +38,14 @@ give away a process to somebody who has its memory
   wakes root and Worker 2
   root: worker 1 → 2, job none → resume
   worker 2: state idle → busy
+  may stop with: memory 0: lost none → 2, torn none → 1
   no Linux has checked this: `world.at`
 
 give away a process whose memory nobody else has
   answers true
   root: state runs → is ready, worker 1 → -1, job none → resume
   the system: queued none → 1
+  may stop with: memory 0: lost none → 2, torn none → 1
   no Linux has checked this: `world.at`
 
 give away a process whose program is a file
@@ -80,7 +82,7 @@ give a process whose program was a file to a certain Worker
 give a process to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, job none → exec
-  no Linux has checked this: `world.jobs`
+  no Linux has checked this: `world.at`
 
 learn programs
   worker 1 is new: can start the programs 0 77, can go on with forks of 77, can go on with all forks of 77
@@ -200,6 +202,8 @@ another thread for a Worker that has nothing to do
   the system: next pid 6 → 7
   worker 2: state idle → busy
   thread 2 of root is new: state runs, pid 6, group 6, worker 2, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory 0
+  may stop with: memory 0: lost none → 2, torn none → 1
+  or also: root: threads none → 1, last thread none → 2, its threads none → 2; the system: next pid 6 → 7; worker 2: state idle → busy; thread 2 of root is new: state runs, pid 6, group 6, worker 2, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory 0
   no Linux has checked this: `world.at`
 
 another thread, made by the second
@@ -219,10 +223,6 @@ a thread for a process that holds back a signal
 a thread for a process that has to end
   answers -6
   no Linux has checked this: `world.programs`
-
-one thread too many
-  answers -6
-  no Linux has checked this: `world.kernel.proc`
 
 a thread when all rows are used
   answers -6
@@ -277,7 +277,7 @@ say what runs with a path that is too long
 
 begin a program as one of several threads
   wakes root and root's thread
-  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, shared none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
+  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, pending none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none
@@ -432,9 +432,12 @@ ask all Workers for a memory
 a memory that this Worker has made
   answers 0,0
   root: memory none → 0
-  memory 0 is new: state used, maximum 100, known 2, size 1, counts 1
-  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, counts 1
-  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, known 2, size 1, counts 1
+  memory 0 is new: state used, maximum 100, known 2, size 1, counts 1, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, lost 2, counts 1, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, counts 1, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, known 2, lost 2, size 1, counts 1, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, known 2, size 1, counts 1, turn 2
+  may stop with: root: memory none → 0; memory 0 is new: state used, maximum 100, known 2, lost 2, size 1, counts 1, turn 2, torn 1
   no Linux has checked this: `world.kernel.core`
 
 one memory too many
@@ -445,68 +448,88 @@ keep the first free memory
   answers true 0 Kept:1/1/100
   root: kept memory none → 0
   memory 0: state free → kept
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep the memory that is best
   answers true 2 Kept:1/1/102
   root: kept memory none → 2
   memory 2: state free → kept
+  may stop with: root: kept memory none → 2; memory 2: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep the first memory, because it is best
   answers true 0 Kept:1/1/100
   root: kept memory none → 0
   memory 0: state free → kept
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep the memory that has to grow least
   answers true 1 Kept:5/9/101
   root: kept memory none → 1
   memory 1: state free → kept, counts 5 → 9
+  may stop with: root: kept memory none → 1; memory 1: state free → kept, counts 5 → 9, lost none → 2
   no Linux has checked this: `world.at`
 
 keep a memory that is large enough before a larger one
   answers true 2 Kept:7/7/102
   root: kept memory none → 2
   memory 2: state free → kept
+  may stop with: root: kept memory none → 2; memory 2: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep no memory that will not do
   answers true 2 Kept:1/1/102
   root: kept memory none → 2
   memory 2: state free → kept
+  may stop with: root: kept memory none → 2; memory 2: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep no memory that is lost
   answers true 2 Kept:1/1/102
   root: kept memory none → 2
   memory 2: state free → kept
+  may stop with: root: kept memory none → 2; memory 2: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 keep no memory that this Worker has not
   answers true 1 Kept:0/1/1
   root: kept memory none → 1
-  memory 1 is new: state kept, maximum 1, counts 1
+  memory 1 is new: state kept, maximum 1, counts 1, turn 2
+  may stop with: root: kept memory none → 1; memory 1 is new: state kept, maximum 1, lost 2, counts 1, turn 2
   no Linux has checked this: `world.at`
 
 keep room for a memory that nobody has made
   answers true 0 Kept:0/10/100
   root: kept memory none → 0
-  memory 0 is new: state kept, maximum 100, counts 10
+  memory 0 is new: state kept, maximum 100, counts 10, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, lost 2, counts 10, turn 2
   no Linux has checked this: `world.kernel.core`
+
+keep room for a memory in a Worker that is lost
+  answers true 1 Kept:0/10/100
+  the caller: kept memory none → 1
+  memory 1 is new: state kept, maximum 100, counts 10, turn 2
+  no Linux has checked this: a Worker that ends
 
 keep more than before, and less
   answers true 0 Kept:0/14/70 true 0 Kept:0/18/90 true 0 Kept:0/8/40
   root: kept memory none → 0
-  memory 0 is new: state kept, maximum 40, counts 8
-  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 70, counts 14
-  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 90, counts 18
+  memory 0 is new: state kept, maximum 40, counts 8, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 70, lost 2, counts 14, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 70, counts 14, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 90, lost 2, counts 18, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 90, counts 18, turn 2
+  may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 40, lost 2, counts 8, turn 2
   no Linux has checked this: `world.kernel.core`
 
 keep more of a memory that is there
   answers true 0 Kept:5/5/100 true 0 Kept:5/9/100 true 0 Kept:5/5/100
   root: kept memory none → 0
   memory 0: state free → kept
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, lost none → 2
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, counts 5 → 9, lost none → 2
   may stop with: root: kept memory none → 0; memory 0: state free → kept, counts 5 → 9
   no Linux has checked this: `world.at`
 
@@ -515,7 +538,10 @@ keep a memory that is there in place of one that nobody has made
   root: kept memory 0 → 1
   memory 0 is gone
   memory 1: state free → kept
+  may stop with: memory 0: lost none → 2
+  may stop with: root: kept memory 0 → 1; memory 0 is gone; memory 1: state free → kept, counts 4 → 14, lost none → 2
   may stop with: root: kept memory 0 → 1; memory 0 is gone; memory 1: state free → kept, counts 4 → 14
+  may stop with: root: kept memory 0 → 1; memory 0 is gone; memory 1: state free → kept, lost none → 2
   no Linux has checked this: `world.kernel.core`
 
 keep one memory too many
@@ -525,38 +551,48 @@ keep one memory too many
 keep as much as all shared memories may have, and not more
   answers true 2 Kept:0/10/1 true 2 Kept:0/10/1
   root: kept memory none → 2
-  memory 2 is new: state kept, maximum 1, counts 10
+  memory 2 is new: state kept, maximum 1, counts 10, turn 2
+  may stop with: root: kept memory none → 2; memory 2 is new: state kept, maximum 1, lost 2, counts 10, turn 2
   no Linux has checked this: `world.at`
 
 keep as much as all programs may have, and not more
   answers false -1 true 2 Kept:0/10/1 20
   root: kept memory none → 2
-  memory 2 is new: state kept, maximum 1, counts 10
+  memory 2 is new: state kept, maximum 1, counts 10, turn 2
+  may stop with: root: kept memory none → 2; memory 2 is new: state kept, maximum 1, lost 2, counts 10, turn 2
   no Linux has checked this: `world.at`
 
 keep as much as the page allows, and not more
   answers false -1 true 2 Kept:0/1/50 false 2 Kept:0/1/50 true 2 Kept:0/1/51 0
   root: kept memory none → 2
   the system: memory limit none → 445
-  memory 2 is new: state kept, maximum 51, counts 1
+  memory 2 is new: state kept, maximum 51, counts 1, turn 2
   may stop with: the system: memory limit none → 443
   may stop with: the system: memory limit none → 444
-  or also: root: kept memory none → 2; memory 2 is new: state kept, maximum 50, counts 1
-  may stop with: root: kept memory none → 2; the system: memory limit none → 445; memory 2 is new: state kept, maximum 50, counts 1
+  or also: root: kept memory none → 2; memory 2 is new: state kept, maximum 50, lost 2, counts 1, turn 2
+  may stop with: root: kept memory none → 2; the system: memory limit none → 444; memory 2 is new: state kept, maximum 50, counts 1, turn 2
+  may stop with: root: kept memory none → 2; the system: memory limit none → 445; memory 2 is new: state kept, maximum 50, counts 1, turn 2
+  may stop with: root: kept memory none → 2; the system: memory limit none → 445; memory 2 is new: state kept, maximum 50, lost 2, counts 1, turn 2
+  may stop with: root: kept memory none → 2; the system: memory limit none → 445; memory 2 is new: state kept, maximum 51, lost 2, counts 1, turn 2
   no Linux has checked this: `world.at`
 
 keep a memory that is there when the page allows nothing
   answers true 0 Kept:5/7/100 true 0 Kept:5/5/100
   root: kept memory none → 0
   memory 0: state free → kept
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, counts 5 → 7, lost none → 2
   may stop with: root: kept memory none → 0; memory 0: state free → kept, counts 5 → 7
+  may stop with: root: kept memory none → 0; memory 0: state free → kept, lost none → 2
   no Linux has checked this: `world.at`
 
 make a memory that was kept, and begin there
   answers Kept:7/10/9 Used:7/7/9 0 -1
   root: kept memory 0 → none, memory none → 0
   memory 0: state kept → used, counts 10 → 7, known none → 2, size none → 7
+  may stop with: memory 0: lost none → 2
+  may stop with: memory 0: known none → 2, lost none → 2, size none → 7
   may stop with: memory 0: known none → 2, size none → 7
+  may stop with: root: kept memory 0 → none, memory none → 0; memory 0: state kept → used, counts 10 → 7, known none → 2, lost none → 2, size none → 7, torn none → 1
   no Linux has checked this: `world.kernel.core`
 
 make and begin what nobody has kept
@@ -569,6 +605,8 @@ give up what was kept
   child 1: kept memory 0 → none
   memory 0: state kept → free, counts 7 → 5
   memory 1 is gone
+  may stop with: memory 1: lost none → 2
+  or also: child 1: kept memory 0 → none; memory 0: state kept → free, counts 7 → 5
   may stop with: child 1: kept memory 0 → none; memory 0: state kept → free, counts 7 → 5
   no Linux has checked this: `world.at`
 
@@ -587,8 +625,11 @@ hand on what was kept
   root: kept memory 0 → none
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, kept memory 0, parent root, user 0:0, began now, works in /open
+  may stop with: memory 0: lost none → 2
+  or also: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  or also: memory 0: lost none → 2
   no Linux has checked this: `world.kernel.core`
 
 get a memory back, and need no other
@@ -596,37 +637,51 @@ get a memory back, and need no other
   root: kept memory 0 → none, memory none → 1
   child 1: memory 1 → none
   memory 0 is gone
+  may stop with: memory 0: lost none → 2
+  may stop with: root: kept memory 0 → none, memory none → 1; child 1: memory 1 → none; memory 0 is gone; memory 1: lost none → 2, torn none → 1
   no Linux has checked this: `world.kernel.core`
 
 count a memory before it grows
   answers false Used:5/5/100, true Used:9/9/100, true Used:13/13/100, false Used:13/13/100
   memory 0: size 5 → 13, counts 5 → 13
+  may stop with: memory 0: lost none → 2, torn none → 1
+  may stop with: memory 0: size 5 → 9, counts 5 → 9, lost none → 2, torn none → 1
   may stop with: memory 0: size 5 → 9, counts 5 → 9
+  may stop with: memory 0: size 5 → 13, counts 5 → 13, lost none → 2, torn none → 1
   no Linux has checked this: `world.kernel.core`
 
 count a memory before it grows as large as was kept
   answers true Kept:7/9/100 Kept:5/9/100
+  may stop with: memory 0: lost none → 2
+  may stop with: memory 0: size 5 → 7, lost none → 2
   may stop with: memory 0: size 5 → 7
   no Linux has checked this: `world.at`
 
 a memory did not grow
   answers Used:11/11/100 Used:8/8/100
   memory 0: size 9 → 8, counts 9 → 8
+  may stop with: memory 0: lost none → 2, torn none → 1
+  may stop with: memory 0: size 9 → 11, counts 9 → 11, lost none → 2, torn none → 1
   may stop with: memory 0: size 9 → 11, counts 9 → 11
+  may stop with: memory 0: size 9 → 8, counts 9 → 8, lost none → 2, torn none → 1
   no Linux has checked this: `world.kernel.core`
 
 learn a memory
   memory 0: known 4 → 6
+  may stop with: memory 0: lost none → 2, torn none → 1
+  may stop with: memory 0: known 4 → 6, lost none → 2, torn none → 1
   no Linux has checked this: `world.at`
 
 lend a memory to a child
   root: memory 0 → none
   child 1: memory none → 0
+  may stop with: memory 0: lost none → 2, torn none → 1
   no Linux has checked this: `world.kernel.core`
 
 give a memory back, as a thread
   root: memory 0 → none
   memory 0: state used → free
+  may stop with: memory 0: lost none → 2, torn none → 1
   no Linux has checked this: `world.jobs`
 
 give back a memory that nobody has

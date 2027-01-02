@@ -3,9 +3,12 @@ import { selectedCore } from "../host-reply.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
+import { WafflifyMemoryError } from "../../../interrupt/wafflify.ts"
+import { WAFFLIFY_MAXIMUM_BYTES } from "../../../memory/wafflify-limits.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
-import { forkErrno } from "../../../kernel/worker/fork-errno.ts"
+import { madeCopies, NO_MEMORY } from "./made-copies.ts"
+import { forkErrno, mayForkLater, NoForkFile } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -35,6 +38,7 @@ const oneEnded = (status: number): string[] =>
 const UNTIL_ALONE = "(while kill -0 $$ 2>/dev/null; do :; done)"
 /** What a shell ends with that can't fork. */
 const CANNOT_FORK = 2
+const BASH_CANNOT_FORK = 254
 const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
@@ -87,6 +91,31 @@ test("each engine says in its own way that it has no memory for a fork", () => {
   for (const error of [new RangeError("Out of memory"), isTooLarge, "out of memory"])
     expect(forkErrno(error)).toBe(ENOMEM)
   expect(forkErrno(new Error("something else"))).toBe(EIO)
+})
+test("a fork is worth another try when memory was missing, but not when there can never be enough", () => {
+  const size = 1 << 20
+  // Its memory could not grow, and a program for which it would need more than it may ever have.
+  const full = new WafflifyMemoryError("used all", size, size)
+  const tooLarge = new WafflifyMemoryError("needs more", size, WAFFLIFY_MAXIMUM_BYTES + 1)
+  expect([full, tooLarge].map(forkErrno)).toEqual([ENOMEM, ENOMEM])
+  const isTooLarge = Object.assign(new Error("allocation size overflow"), { name: "InternalError" })
+  const noMemory = [
+    new RangeError("Out of memory"),
+    "out of memory",
+    isTooLarge,
+    new NoForkFile(ENOMEM),
+    full,
+  ]
+  expect(noMemory.map(mayForkLater)).toEqual(noMemory.map(() => true))
+  const ownStack = [
+    new RangeError("Maximum call stack size exceeded"),
+    new RangeError("Maximum call stack size exceeded."),
+    Object.assign(new Error("too much recursion"), { name: "InternalError" }),
+  ]
+  expect(ownStack.map(forkErrno)).toEqual(ownStack.map(() => ENOMEM))
+  const wrong = [new NoForkFile(EIO), new WebAssembly.CompileError("refused"), tooLarge]
+  const others = wrong.concat(ownStack)
+  expect(others.map(mayForkLater)).toEqual(others.map(() => false))
 })
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
   const host = await bootOne()
@@ -192,6 +221,25 @@ testReleased("a fork is told in time when another Worker had no memory before", 
   await exhausted(host, 1)
   takeAllButOne(host)
   expect(await sh(host, STAYS)).toMatchObject(isTold)
+  engine.doing = doing
+  await goesOn(host)
+})
+noRoomTest("a fork is told in time when there was no memory for the tool before", async () => {
+  let tries = 0
+  const host = await bootOne({
+    companion: async (program) => {
+      if (++tries === 1) throw NO_MEMORY
+      return madeCopies(program)
+    },
+  })
+  takeAllButOne(host)
+  // The copies of `dash` are there as soon as it starts. Those of `bash` are in files of their own, and come with its first fork.
+  expect(await sh(host, STAYS, { argv: ["/usr/bin/bash", "-c", STAYS] })).toMatchObject({
+    out: "",
+    status: BASH_CANNOT_FORK,
+    err: expect.stringContaining("fork: "),
+  })
+  expect(tries).toBe(2)
   engine.doing = doing
   await goesOn(host)
 })

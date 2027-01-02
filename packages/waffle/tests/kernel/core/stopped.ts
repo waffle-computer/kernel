@@ -7,6 +7,7 @@ import { makeForPage } from "./page-terminals.ts"
 import { HostSignals } from "../host-signals.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { completed, selectedCore } from "../host-reply.ts"
@@ -24,7 +25,6 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
@@ -212,6 +212,10 @@ function child(h: Hand, worker: number = OTHER): Task {
   setProcessWord(kernel, slot, P.Worker, worker)
   return task
 }
+/** The Worker that is not lost has begun, so it can get programs. */
+function otherBegins({ world: { kernel, at, tasks } }: Hand): void {
+  newWorker(kernel.memory, at, OTHER, tasks).jobs.begin()
+}
 function thread(h: Hand, runs: boolean): number {
   h.world.jobs.addModule(0, Job.Thread)
   h.world.jobs.begin()
@@ -297,7 +301,7 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
 }
 /** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
@@ -340,6 +344,16 @@ const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
     if ((rows.sourceSlot(row) !== 0) !== (taking || discarded))
       throw new Error(`unexpected program contents after ${name}`)
   })
+
+/** A Worker that copies the second program into its file, and ends after the first step. */
+function fillFirstStep({ world, task }: Hand): void {
+  const row = world.rowOf(TOOL)
+  const file = new PageFileRows(world.kernel).identityOf(row)
+  const contents = { bytes: IMAGE.programs[1]!, source: standsFor(1) }
+  const filling = { row, file, program: NO_PROGRAM, first: 0 }
+  const next = (world.kernel.core as RustCore).bringStep(task.slot, filling, contents)
+  if (next <= 0) throw new Error(`no first step of several: ${next}`)
+}
 
 function copyArea({ world: { kernel, at } }: Hand): Uint8Array {
   const core = kernel.core as RustCore
@@ -1413,13 +1427,10 @@ const single: Readonly<Record<string, Stop>> = {
   [INTERRUPTED_WRITE]: {
     prepare: (h) => {
       const fd = openAt(h, "/open/a", 0)
-      const reply = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
-      if (
-        typeof reply !== "bigint" ||
-        answerOf(reply) !== Answer.DONE ||
-        valueOf(reply) !== LONG_WRITE
-      )
-        throw new Error(`could not stage a long write: ${reply}`)
+      const answer = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
+      const { more } = selectedCore(h.world.kernel)
+      if (answer !== Answer.DONE || more !== LONG_WRITE)
+        throw new Error(`could not stage a long write: ${answer}, ${more}`)
       if (h.head(Head.HELD + h.world.kernel.worker) === 0) throw new Error("no pages were held")
     },
     call: (h) => {
@@ -1457,6 +1468,20 @@ const single: Readonly<Record<string, Stop>> = {
   "open a program of several steps to change it": {
     prepare: installs(1),
     call: withImage((h) => h.open(TOOL, { write: true })),
+    several: true,
+  },
+  "ask for room for a program that is there in part": {
+    prepare: withImage((h) => {
+      installs(0)(h)
+      h.open(TOOL, { write: true })
+      // Another one takes its place while it is open.
+      installs(1)(h)
+      fillFirstStep(h)
+    }),
+    call: (h) => {
+      const answer = (h.world.kernel.core as RustCore).hasRoom(h.task.slot, 0, PAGE)
+      if (answer !== 0) throw new Error(`no room: ${answer}`)
+    },
     several: true,
   },
   "read a program where it is": {
@@ -1746,7 +1771,10 @@ const single: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
   "give a process to another Worker": {
-    prepare: aChild,
+    prepare: (h) => {
+      aChild(h)
+      otherBegins(h)
+    },
     call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
@@ -1754,6 +1782,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       aChild(h)
       runsFile(h.world, LAST.at)
+      otherBegins(h)
     },
     call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
@@ -1772,6 +1801,7 @@ const single: Readonly<Record<string, Stop>> = {
   "finish a job": {
     prepare: (h) => {
       aChild(h)
+      h.world.jobs.begin()
       const bytes = 2 * BLOCK_BYTES
       const block = h.world.jobs.reserve(LAST.at, bytes)
       h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })

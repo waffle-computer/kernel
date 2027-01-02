@@ -36,7 +36,7 @@ import {
   rowsOf,
   slots,
 } from "./table.ts"
-import { BOTH, FIRST, halvesOf, isDone, MEMBERS, NOW, workerOf, type Workers } from "./workers.ts"
+import { BOTH, FIRST, isDone, MEMBERS, NOW, workerOf, type Workers } from "./workers.ts"
 
 const Kind = GroupRowKind
 /** So large is each memory: three strides and a half. */
@@ -176,6 +176,8 @@ export class Play {
   begin(slot: number): boolean {
     if (!this.books.lives.has(slot)) this.start(slot)
     const [calls, caller] = this.workers.by(slot)
+    // Its program has begun, so the memory isn't lent by its parent.
+    calls.prepare_exec(caller)
     const memory = this.workers.giveMemory(slot, MEMORY_PAGES)
     if (memory < 0) return false
     this.equal("somebody else is in the memory", this.books.groups.has(memory), false)
@@ -210,7 +212,7 @@ export class Play {
   /** The program gets its pages, and a Worker of its own. */
   settle(slot: number, pages: number): number {
     const [calls, caller] = this.workers.by(slot)
-    const [said, runner] = halvesOf(calls.new_runner(caller))
+    const [said, runner] = this.workers.both(caller, calls.new_runner(caller))
     this.equal("a number for a runner", said, 0)
     const want = this.pagesRefused(slot, pages)
     const answer = calls.place_pages(caller, runner, pages)
@@ -415,7 +417,7 @@ export class Play {
     const isMember = this.books.isMember(slot)
     const refused = isPossible(bytes, align) ? this.refusal(memory, bytes, step, 2) : -Errno.INVAL
     const want = isMember ? refused : -Errno.SRCH
-    const [place, handle] = halvesOf(calls.create_area(caller, bytes, align))
+    const [place, handle] = this.workers.both(caller, calls.create_area(caller, bytes, align))
     if (isDone(place)) {
       const range = { at: place * UNIT_BYTES, bytes }
       this.equal("the place for that step", range.at % align, 0)
@@ -488,7 +490,10 @@ export class Play {
     const refused = this.refusesHeld(slot, handle)
     const lacks = refused === 0 && this.lacksRows(this.memory(slot), 1)
     const want = lacks ? -Errno.AGAIN : refused
-    const [answer, token] = halvesOf(calls.publish_area(caller, handle, topic, meta))
+    const [answer, token] = this.workers.both(
+      caller,
+      calls.publish_area(caller, handle, topic, meta),
+    )
     if (isDone(answer) && area) {
       const again = this.books.name(token)
       if (again) this.say(again)

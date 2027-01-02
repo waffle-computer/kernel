@@ -2,12 +2,12 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::begin;
 use crate::commands::Name;
-use crate::ends::{dismiss, drop_from, end_process, finish_closing, put_descriptor};
-use crate::jobs::{Request, place_there, set_job};
+use crate::ends::{dismiss, drop_from, end_process, put_descriptor};
+use crate::jobs::{Request, free_job_blocks, place_there, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
-use crate::signals::settle;
+use crate::signals::{change, settle};
 use abi::layout::{Job, Left, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -33,9 +33,6 @@ pub extern "C" fn prepare_exec(caller: u32) -> Answer {
 }
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
 fn begin_program(me: Locked, process: &Process) {
-    // A Worker that was ended in the middle of this has taken the file from its descriptor, so the loop doesn't find it.
-    finish_closing(me, process);
-    me.savepoint();
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
         if place.get().is_some_and(Descriptor::closes_with_exec) {
@@ -71,7 +68,8 @@ pub extern "C" fn close_program(caller: u32) -> Answer {
 
 /// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or in any that can
 /// start it: with -1, and when that one is gone by then. For `/proc` its path and its arguments are on the stage, see `name_program`.
-/// Answers false, with nothing changed, when it ends or when another thread was first.
+/// Answers false when it ends or when another thread was first. Then only the blocks of the request are free again: the thread leaves
+/// for a program that doesn't need them, and those of the first thread would stay with the process.
 #[unsafe(no_mangle)]
 pub extern "C" fn replace(
     caller: u32,
@@ -92,6 +90,7 @@ pub extern "C" fn replace(
         let (own, process) = (me.thread, me.process);
         let request = request?;
         if !own.kill().is(None) {
+            free_job_blocks(locked, request.block, request.bytes);
             return Ok(false);
         }
         let home = own.home().get();
@@ -102,9 +101,9 @@ pub extern "C" fn replace(
         locked.set(process.after_in(), only);
         locked.set(process.after_mask(), own.blocked().get());
         set_time(locked, process, LongTime::Exec, time_of(own, LongTime::Cpu));
-        // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
-        let waiting = process.shared().get().and(own.pending().get());
-        locked.set(process.shared(), waiting);
+        // The program goes on as this thread, in the row of the process, so what waits for it alone goes there. For all others it is
+        // lost, also for the first thread, which takes no signal any more. Beside it the same one can wait for the process.
+        change(locked, process.pending(), own.pending().get());
         name_program(locked.quiet(), me.worker, home, path_bytes, argument_bytes);
         dismiss(locked, home, Status::NONE, Reason::Leaving);
         Ok(true)
@@ -116,6 +115,7 @@ pub extern "C" fn replace(
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
     me.savepoint();
+    crate::mappings::lifecycle::detach(me, row);
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
     if row.after().is(Job::None) {
@@ -124,16 +124,15 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     free_memory(me, home);
     count_as_first(me, row);
     me.set(row.first_left(), Left::Nobody);
+    // In this order, so that whoever looks without the lock always sees that a program is to come.
+    me.set(row.job(), after);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
-    // `replace` has put the own ones of the thread that goes on to those of the process.
-    me.set(row.pending(), SignalSet::NONE);
     me.set(row.blocked(), row.after_mask().get());
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.
     settle(me, row);
-    me.set(row.job(), after);
     place_there(me, home, row.after_in().get(), now);
 }
 

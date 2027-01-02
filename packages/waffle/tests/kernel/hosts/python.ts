@@ -1,5 +1,4 @@
-/** Python's modules, from the release's archive to where the program looks for them. */
-const LIBRARY = "/usr/lib/python3.15"
+/** Python's modules. The release's archive has each one with its whole path, where the program looks for it. */
 const BLOCK = 512
 const Kind = { File: "0", OldFile: "\0", Pax: "x" } as const
 /** Where a tar header has its fields: from which byte, and how many. */
@@ -11,11 +10,6 @@ function text(tar: Uint8Array, at: number, [from, length]: readonly [number, num
   const bytes = tar.subarray(at + from, at + from + length)
   const zero = bytes.indexOf(0)
   return decoder.decode(zero < 0 ? bytes : bytes.subarray(0, zero))
-}
-/** `Lib` in the archive is the library, and what `sysconfig` wrote lies beside it. */
-function placeOf(name: string): string {
-  const inLibrary = name.startsWith("Lib/") ? name.slice(4) : name.slice(name.lastIndexOf("/") + 1)
-  return `${LIBRARY}/${inLibrary}`
 }
 async function unzipped(archive: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
   const stream = new Blob([archive]).stream().pipeThrough(new DecompressionStream("gzip"))
@@ -36,8 +30,7 @@ export async function pythonModules(archive: Uint8Array<ArrayBuffer>): Promise<F
     const data = tar.subarray(at + BLOCK, at + BLOCK + size)
     at += BLOCK + Math.ceil(size / BLOCK) * BLOCK
     long = kind === Kind.Pax ? /\d+ path=([^\n]*)\n/.exec(decoder.decode(data))?.[1] : undefined
-    if (kind === Kind.File || kind === Kind.OldFile)
-      found.push([placeOf(name.replace(/^\.?\//, "")), data])
+    if (kind === Kind.File || kind === Kind.OldFile) found.push([`/${name}`, data])
   }
   return found
 }

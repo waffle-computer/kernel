@@ -185,7 +185,7 @@ export class Page {
     return this.own.files.questions.answer(question, -errno)
   }
   /** The core's functions behind a call. */
-  get calls(): Readonly<Record<string, (...given: number[]) => bigint>> {
+  get calls(): Readonly<Record<string, (...given: number[]) => number>> {
     return (this.h.world.kernel.core as RustCore).kernel as never
   }
   get caller(): number {
@@ -193,7 +193,7 @@ export class Page {
   }
   /** A call has waited for the name, and is going to be made again with this answer. */
   isTold(f: Findings, errno: number): void {
-    const again = (): number => Number(this.calls.ask!(this.caller) >> 32n)
+    const again = (): number => this.calls.ask!(this.caller)
     this.act = () => {}
     f.equal("stat", this.program.stat(PATH), undefined)
     f.equal("without an answer", again(), Answer.NOT_YET)

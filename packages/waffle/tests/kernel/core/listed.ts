@@ -8,7 +8,7 @@
  */
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
-import { coreFile } from "./files.ts"
+import { coreFile, plainName } from "./files.ts"
 import { STOPS as GROUP_STOPS } from "./memory-groups/stops.ts"
 import { STOPPED } from "./stopped.ts"
 import { isStore, ownerOf, readSites } from "./store-check.ts"
@@ -302,6 +302,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   write_nothing: ["take the name of a process away"],
   take_to_fill: ["take pages for a program that somebody changes"],
   fill: ["copy a program into its file", "open a program of several steps to change it"],
+  has_room: ["ask for room for a program that is there in part"],
   keep_waiting: ["keep a file that waits for the page"],
   give_pages_back: ["what an exception has left of a long write"],
   truncate: [
@@ -462,13 +463,41 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
+  mapping_buffer: "mapping-checks/stops.ts stops each change of a buffer's state and owners",
+  mapping_busy: "mapping-checks/stops.ts stops whoever takes a part or gives it back",
+  mapping_pages: "mapping-checks/stops.ts stops loads, saves and what keeps room",
+  mapping_turn: "mapping-checks/stops.ts stops each action",
+  mapping_exchange: "mapping-checks/stops.ts, and mapping-turns.ts between its two words",
+  mapping_split: "mapping-checks/stops.ts, and mapping-lifecycle.test.ts with several parts",
+  mapping_begin: "mapping-stops.ts stops admission before each store",
+  mapping_fill: "mapping-stops.ts stops publication under Busy",
+  mapping_wait: "mapping-group-turns.ts waits for the last writer",
+  mapping_finish: "mapping-stops.ts stops rollback of a filled mapping",
+  mapping_retire: "mapping-stops.ts stops retirement of the final part",
+  mapping_publish: "mapping-publication/stops.test.ts stops both ways at each step",
+  mapping_resize:
+    "mapping-resize.ts ends a Worker at every step, of files in memory and saved ones",
+  memfd_create: "page.ts stops creation before and after each store",
+  add_seals: "page.ts stops the change of seals",
+  allocate: "page.ts stops allocation across the first indirect page",
+  undo_allocation: "page.ts stops rollback after a competing write",
+  undo_open: "page.ts stops an open that fails while it takes its descriptor back",
+  finish_memfd: "page.ts stops the transfer to a read-only descriptor",
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  finish_dropped: "circle-closes.ts stops a close, a dup2 and an exit that empty messages",
+  finish_interrupted: "circle-closes.ts, because the Worker before it was cut off",
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
   bind_to_file: "page.ts, which says the directory beside the call",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
+  mapping_part: "it only looks, and mapping-checks/stops.ts asks again after each stop",
+  mapping_find: "it only looks, as `mapping_part`",
+  mapping_next: "it only looks, as `mapping_part`",
+  mapping_copy: "it only looks, as `mapping_part`",
+  mapping_visit: "as `mapping_part`, and it says that a page was used, a hint for the disk Worker",
+  get_seals: "it only reads",
   getcwd: "it only looks",
   facts_of: "it only looks",
   facts_of_open: "it only looks",
@@ -476,11 +505,14 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
   put_long: "bytes for the stage",
+  offer_file: "a number for the room for paths, which is the Worker's own",
+  received_files: "numbers from that room for the stage",
   take: "bytes from the stage",
   frozen_pages: "bytes for the stage",
   expect_names: "it only looks",
   count_free_rows: "it only counts",
   take_long: "bytes from the stage",
+  keep_more: "a word of the Worker's own, for the next line of JavaScript",
   asked_over: "the question of the thread, which only its own Worker writes",
   ask_disk_alone: "the Worker's own row for questions to the disk, as in `ask_disk`",
   is_brought_alone: "the same row, and nobody waits there",
@@ -558,6 +590,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
 const NOT_REACHED: Readonly<Record<string, string>> = {}
+/** The compiler gives line 0 to code that it has joined from several places, and no line of the source can be looked for then. */
+const HAS_NO_LINE = /:0$/
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()
@@ -567,7 +601,9 @@ async function missedLines(directory: string): Promise<ReadonlyMap<string, reado
   )
   const reached = new Set((await Promise.all(read)).flat())
   const cameTo = new Set(sites.filter((_, index) => reached.has(index)).map(({ line }) => line))
-  const missed = sites.filter((site) => isStore(site) && !cameTo.has(site.line))
+  const missed = sites.filter(
+    (site) => isStore(site) && !cameTo.has(site.line) && !HAS_NO_LINE.test(site.line),
+  )
   const byFunction = Map.groupBy(missed, ownerOf)
   return new Map(
     Array.from(byFunction, ([name, all]) => [
@@ -583,9 +619,8 @@ for (const [name, cases] of Object.entries(STOPPED_IN))
   for (const one of cases)
     if (!known.has(one)) wrong.push(`${name}: there is no stop test "${one}"`)
 const module = await WebAssembly.compile(await coreFile("plain/kernel.wasm"))
-const offered = WebAssembly.Module.exports(module)
-  .filter(({ kind }) => kind === "function")
-  .map(({ name }) => name)
+const functions = WebAssembly.Module.exports(module).filter(({ kind }) => kind === "function")
+const offered = Array.from(new Set(functions.map(({ name }) => plainName(name))))
 for (const name of offered)
   if (!(name in STOPPED_IN) && !(name in STOPPED_BY) && !(name in CHANGE_NOTHING))
     wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)

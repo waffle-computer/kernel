@@ -16,9 +16,18 @@ import {
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
-import { HAS_MAXIMUM, joined, Kind, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
+import {
+  Cursor,
+  HAS_MAXIMUM,
+  joined,
+  Kind,
+  Section,
+  u32,
+} from "../../../kernel/worker/wasm-code.ts"
+import { copiesIn } from "../../../kernel/worker/fork-stack.ts"
+import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { NONE } from "../../../kernel/tables/layout.ts"
-import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
+import { APART, sha256Of, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { build } from "./module.ts"
@@ -88,20 +97,50 @@ for (const cut of [1, 2, 3])
   test(`a real list without its last ${cut} bytes is refused`, () => {
     expect(() => undone(withList(LIST.slice(0, -cut)))).toThrow("is broken")
   })
+test("bytes that are no program end with an error, wherever they stop", () => {
+  const header = new Uint8Array(1000)
+  header.set(EMPTY)
+  // A section without an end: its size is one.
+  const open = new Uint8Array(1000).fill(0xff, EMPTY.length)
+  open.set(EMPTY)
+  for (const bytes of [new Uint8Array(1000), new Uint8Array(1001), header, open])
+    expect(() => undone(bytes)).toThrow()
+  for (const cut of [1, 4, EMPTY.length + 2]) expect(() => undone(EMPTY.slice(0, cut))).toThrow()
+})
+test("a number that its bytes don't end is no number, however it is read", () => {
+  for (const read of ["u32", "i32", "skip", "name"] as const)
+    for (const bytes of [[], [0x80], [0xff, 0xff]]) {
+      const cursor = new Cursor(new Uint8Array(bytes))
+      expect(() => cursor[read](), `${read} of ${bytes}`).toThrow("a number without an end")
+    }
+  const long = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0])
+  for (const read of ["u32", "i32"] as const)
+    expect(() => new Cursor(long)[read](), read).toThrow("a number without an end")
+  // One of 64 bits has more bytes.
+  const cursor = new Cursor(long)
+  cursor.skip()
+  expect(cursor.at).toBe(long.length)
+  expect(new Cursor(new Uint8Array(u32(0xffff_ffff))).u32()).toBe(0xffff_ffff)
+  const lowest = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x78])
+  expect(new Cursor(lowest).i32()).toBe(-(2 ** 31))
+})
 testReleased("copies that a page makes of a packed program are those of the build", async () => {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copiesOf = (program: Uint8Array): string =>
-    sha256Of(companionOf(program, (from) => synthesize(from).bytes))
-  for (const id of ["dash", "bash"]) {
+  const numbersIn = (file: Bytes): readonly number[] => copiesIn(new WebAssembly.Module(file))
+  for (const id of ["bash", "git"]) {
     const program = await released(id)
-    const list = (await Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json()) as ForkList
-    const { bytes, copies } = await packed(id, program, { ...APART, list })
-    const known = copies.map((file) => ({ bytes: file.length, sha256: sha256Of(file) }))
-    expect(packedIn(bytes).fork?.copies).toEqual(known)
-    expect(filesBeside(bytes)).toBe(copies.length)
-    const back = undone(bytes)
-    expect(sha256Of(back)).toBe(list.build)
-    expect(copiesOf(back)).toBe(copiesOf(program))
+    const files = await Promise.all(
+      programCopySuffixes.map((suffix) => Bun.file(`${RELEASE}/${id}${suffix}`).bytes()),
+    )
+    const known = files.map((file) => ({ bytes: file.length, sha256: sha256Of(file) }))
+    expect(packedIn(program).fork?.copies).toEqual(known)
+    expect(filesBeside(program)).toBe(files.length)
+    const source = undone(program)
+    const all = companionOf(source, (from) => synthesize(from).bytes)
+    expect(numbersIn(all)).toEqual(files.flatMap(numbersIn).toSorted((a, b) => a - b))
+    const again = await packed(id, source, { ...APART, usual: numbersIn(files[0]!) })
+    expect(packedIn(again.bytes).fork?.copies).toEqual(known)
+    expect(sha256Of(undone(again.bytes))).toBe(sha256Of(source))
   }
 })
 
@@ -136,7 +175,7 @@ for (const most of [MOST, undefined])
   })
 testReleased("the engine gets the file of a packed program as it is", async () => {
   for (const id of ["cat", "bash"]) {
-    const { bytes } = await packed(id, await released(id))
+    const bytes = await released(id)
     const before = sha256Of(bytes)
     const { module, outside, first } = await compile(NUMBER, bytes, admission)
     expect(sha256Of(bytes)).toBe(before)
@@ -223,7 +262,7 @@ function markedAs(bytes: Bytes, what: "version" | "tool", number: number): Bytes
 testReleased(
   "a program for another kernel is refused, and the reason says what to do",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     expect(versionProblem(packedIn(bytes))).toBeUndefined()
     expect(filesBeside(bytes)).toBe(0)
     for (const [what, number] of [
@@ -247,7 +286,7 @@ testReleased(
 testReleased(
   "what a program says about itself means nothing when nobody vouches for it",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     const other = markedAs(bytes, "version", PACK_VERSION + 1)
     for (const source of [bytes, other]) {
       const refused = await compile(NONE, source, admission).then(String, (error: unknown) => error)
@@ -259,7 +298,7 @@ testReleased(
 testReleased(
   "a refused stranger that a build has packed says what a person can do, in words of its own",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     const old = markedAs(bytes, "version", PACK_VERSION + 1)
     expect(strangerProblem(old)).toContain("another version")
     expect(strangerProblem(bytes)).toContain("no receipt")

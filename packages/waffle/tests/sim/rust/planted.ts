@@ -56,6 +56,13 @@ const freesTheLockAndTellsNobody = fault(
   "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
   "    lock.store(0);\n",
 )
+export const keepsRetiredLock = fault(
+  "told-to-stop-and-keeps-the-lock",
+  FREE,
+  LOCK,
+  "        release_for(mine);\n",
+  "",
+)
 export const stopsAnotherOne = fault(
   "another-one-told-to-stop",
   LivesProperty.STOPPED,
@@ -74,20 +81,26 @@ export const stopsAnotherOne = fault(
  * The waiter-bit fault runs in lock-turns, where burial cannot hide it.
  */
 const lives = [
-  fault(
-    "freed-for-a-stopped-one-and-nobody-told",
-    WOKEN,
-    LOCK,
-    "        head().lock().notify(1);\n",
-    "",
-  ),
-  fault(
-    "freed-for-a-stopped-one-and-nobody-woken",
-    WOKEN,
-    LOCK,
-    "        head().lock().notify(1);\n",
-    "        head().lock().notify(0);\n",
-  ),
+  {
+    ...fault(
+      "freed-for-a-stopped-one-and-nobody-told",
+      WOKEN,
+      LOCK,
+      "        head().lock().notify(1);\n",
+      "",
+    ),
+    expectedCause: "a stopped Worker released the lock and took it again without waking a waiter",
+  },
+  {
+    ...fault(
+      "freed-for-a-stopped-one-and-nobody-woken",
+      WOKEN,
+      LOCK,
+      "        head().lock().notify(1);\n",
+      "        head().lock().notify(0);\n",
+    ),
+    expectedCause: "nobody said that the lock was free",
+  },
   takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",
@@ -130,8 +143,8 @@ const lives = [
     "broken-call-keeps-the-lock",
     FREE,
     LOCK,
-    "        tell_disk();\n        unlock();\n",
-    "        tell_disk();\n",
+    "        return held.finish();\n",
+    "        core::mem::forget(held);\n",
   ),
   fault(
     "broken-call-left-half-done",
@@ -141,7 +154,7 @@ const lives = [
     "        head().undo().put(0);\n",
   ),
   // Here too only that look finds it.
-  fault("told-to-stop-and-keeps-the-lock", FREE, LOCK, "        release_for(mine);\n", ""),
+  keepsRetiredLock,
   fault("refused-change-stays", WHOLE, UNDO, "        entry.word().put(entry.before.get());\n", ""),
   // Then a word that has changed twice says what it said in between.
   fault(
@@ -230,7 +243,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked, gone);\n",
+    "        recovery::recover(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(

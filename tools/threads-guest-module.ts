@@ -89,6 +89,7 @@ export function guestModule(
     start?: number[]
     dispatch?: number[]
     mutableI32s?: number
+    initialPages?: number
   } = {},
 ): Uint8Array<ArrayBuffer> {
   const imports = input.imports ?? []
@@ -103,7 +104,9 @@ export function guestModule(
   const functions = imports.map((entry, index) =>
     text(entry.module ?? "wasi_snapshot_preview1").concat(text(entry.name), [0], unsigned(index)),
   )
-  functions.push(text("env").concat(text("memory"), [2, 3, 2], unsigned(512)))
+  functions.push(
+    text("env").concat(text("memory"), [2, 3], unsigned(input.initialPages ?? 2), unsigned(512)),
+  )
   const n = imports.length
   // Type indices after the imports' own: () -> (), the thread entry and the dispatcher.
   const [voidType, threadType, dispatchType] = [n, n + 1, n + 2]

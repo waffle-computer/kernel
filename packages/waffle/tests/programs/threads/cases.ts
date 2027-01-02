@@ -12,10 +12,10 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "32 threads run beside the first, and one that ends makes room",
+    name: "128 threads run beside the first, and one that ends makes room",
     script: "limits most",
     out: lines(
-      "threads beside the first: 32, then EAGAIN",
+      "threads beside the first: 128, then EAGAIN",
       "one ends, and 100 follow in its place",
     ),
     fails: { linux: NO_LIMIT },
@@ -179,10 +179,54 @@ const others: readonly Case[] = [
   },
 ]
 
+const MANY_MS = 60_000
+const many: readonly Case[] = [
+  {
+    name: "128 threads wait for the same thing and all go on, again and again",
+    script: "many waits",
+    out: lines(
+      "all wait and all go on: 128, 128, 128",
+      "threads in /proc: 129, in the status: 129",
+      "woken from one word: 128, and then nobody waits there: 0",
+      "and when they have ended: 1, in the status: 1",
+    ),
+  },
+  {
+    name: "128 threads read from one pipe, and one write has a byte for each",
+    script: "many reads",
+    out: lines("read before the write: 0", "read after it: 128"),
+  },
+  {
+    name: "each of 128 threads gets its own signal, and all stop, go on and end with their process",
+    script: "many signals",
+    out: lines("each has run its handler once: 128", "stopped, continued, ended by 15"),
+  },
+  {
+    name: "a process with 128 threads ends or starts another program, and each time the next one has as many",
+    script: "many ends",
+    out: lines(
+      ...["exit", "exit", "exit", "exec", "exec", "exec"].map(
+        (how) => `${how}: 128 threads, exited with 7`,
+      ),
+    ),
+  },
+  {
+    name: "a third program with many threads finds the table full, and goes on once another one has ended",
+    script: "many full",
+    out: lines(
+      "the first: 128, then EAGAIN",
+      "the second: 128, then EAGAIN",
+      "the third: some, then EAGAIN",
+      "one has ended, and the third has: 128, then EAGAIN",
+    ),
+    fails: { linux: NO_LIMIT },
+  },
+].map((one) => ({ ...one, limitMs: MANY_MS }))
+
 const handlers = ["trap", "overflow", "exit"].map((ending): Case => ({
   name: `a handler's ${ending} ends the program in a wait on a word`,
   script: `handler-ends ${ending}`,
   out: lines(`${ending}: it ends so: 1, and as without a wait: 1`),
 }))
 
-export default cases.concat(paused, handlers, lastWords, replaced, numbers, others)
+export default cases.concat(paused, many, handlers, lastWords, replaced, numbers, others)

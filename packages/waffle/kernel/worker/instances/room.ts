@@ -62,9 +62,11 @@ export class Room {
     if (program.shared) this.kernel.changes.useMemory(p.slot)
     return image
   }
+  /** A saved program needs all of its copies, and some may have come since `p` reserved the instance. Those need no new memory. */
   private hasFor(p: Task, program: Program, pages: number): boolean {
     const image = this.reserved.get(p)
-    return image?.program === program && sizeOf(image) >= pages
+    if (image?.program !== program || sizeOf(image) < pages) return false
+    return pages === 0 || this.instances.getsCopies(image)
   }
   has(p: Task): boolean {
     return this.reserved.has(p)
@@ -162,9 +164,15 @@ export class Room {
       return error
     }
   }
-  /** The same when another Worker starts it, which gets the instance there. */
-  toBecomeElsewhere(p: Task, program: Program, caller: Task, at: Waiting): number {
-    const attempt = this.noted(() => this.refusalElsewhere(p, program))
+  /** The same when another Worker starts it, which gets the instance there. `keepBack` answers why too little can stay here for it. */
+  toBecomeElsewhere(
+    p: Task,
+    program: Program,
+    caller: Task,
+    at: Waiting,
+    keepBack: () => unknown,
+  ): number {
+    const attempt = this.noted(() => this.refusalElsewhere(p, program) ?? keepBack())
     return this.answered(program, this.budget.room(caller, at, attempt))
   }
   /** The same without waiting. Nobody could tell `p` there that the engine has none, so where that may be, the answer is no. */

@@ -2,12 +2,13 @@
 //!
 //! A change never writes into a page that a reader could still need as it was: it puts a new one in its place. Only a change
 //! within one page is made where it is.
-use crate::inodes::{has_disk_worker, is_kept, no_room};
+use crate::inodes::{has_disk_worker, is_kept, lacks_room, no_room};
+use crate::memory_files::ANONYMOUS;
 use crate::needs::Need;
 use crate::reads::mark_used;
 use crate::saves::had_changes;
 use abi::Refusal;
-use abi::layout::{Durable, Errno, map_page, page_state, store};
+use abi::layout::{Durable, Errno, map_page, mode_flag, page_state, store};
 use ground::Cut;
 use ground::edit::Edit;
 use ground::free::Free;
@@ -17,8 +18,10 @@ use ground::tables::store::{Inode, PAGE_BYTES, PAGE_WORDS, Place, head, mount, p
 use ground::word::{Named, Word};
 
 pub const DIRECT: u32 = store::DIRECT_PAGES as u32;
+/// The first page addressed through two levels of the map.
+pub const DOUBLE: u32 = DIRECT + PAGE_WORDS;
 /// The largest file: as many pages as the map can name.
-pub const LARGEST: f64 = (DIRECT + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
+pub const LARGEST: f64 = (DOUBLE + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
 
 /// The page that this place of a file is on.
 #[inline(always)]
@@ -96,7 +99,7 @@ impl Way {
 }
 /// The first page whose number is on the same page of the map as that of `index`.
 #[inline(always)]
-fn first_of_map(index: u32) -> u32 {
+pub fn first_of_map(index: u32) -> u32 {
     match Way::to(index) {
         Way::Direct(_) => 0,
         Way::First(at) | Way::Other(_, at) => index - at,
@@ -323,7 +326,7 @@ fn take_page(
     let is_in_memory = volume != store::FIRST_VOLUME;
     let is_map = name < 0;
     if !replaces {
-        if is_in_memory && is_volume_full(volume, is_map) {
+        if is_in_memory && is_volume_full(volume, 1, is_map.into()) {
             return Err(Errno::ENOSPC.into());
         }
         if is_memory_spent(volume, 0) {
@@ -368,22 +371,63 @@ fn take_page(
 fn first_mount_maps() -> &'static Word<i32> {
     mount(store::FIRST_VOLUME).maps()
 }
+/// How many more maps the memory volumes can keep in the shared cache.
+#[inline(always)]
+pub fn maps_left() -> i32 {
+    page_count() as i32 / store::MEMORY_PARTS - first_mount_maps().get()
+}
 /// Whether the pages of a volume count only in its own row. It has the system's own files, which take nothing from what all others
 /// may have together.
 #[inline(always)]
 fn has_own_room(volume: i32) -> bool {
-    !mount(volume).own_room().is(0)
+    volume != ANONYMOUS && !mount(volume).own_room().is(0)
 }
-/// Whether a volume in memory has as many pages as it may, or all of them together have. No disk can help then.
+/// Whether a volume in memory may not have so many `pages` more, of which `maps` are of the map, or all of them together may not. No disk
+/// can help then.
 #[inline(always)]
-fn is_volume_full(volume: i32, is_map: bool) -> bool {
-    let is_over = |volume: i32| {
-        let row = mount(volume);
-        row.pages().get() >= row.limit().get()
-    };
-    is_over(volume)
-        || !has_own_room(volume) && is_over(store::FIRST_VOLUME)
-        || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
+fn is_volume_full(volume: i32, pages: i32, maps: i32) -> bool {
+    left_of(volume) < pages
+        || !has_own_room(volume) && left_of(store::FIRST_VOLUME) < pages
+        || maps > 0 && maps_left() < maps
+}
+/// How many pages of the map lead to the first `pages` of a file.
+#[inline(always)]
+fn maps_of(pages: u32) -> u32 {
+    let mapped = pages.saturating_sub(DIRECT);
+    if mapped <= PAGE_WORDS {
+        return (mapped > 0).into();
+    }
+    // The first one, the one that leads to the others, and those.
+    2 + (mapped - PAGE_WORDS).div_ceil(PAGE_WORDS)
+}
+/// Refuses what all writes of `size` bytes to a file without any pages would be refused for. Whether a disk takes them, nobody knows
+/// before, unless it has just refused others.
+#[inline(always)]
+pub fn has_room_for(edit: Edit, volume: i32, size: f64) -> Result<(), Refusal> {
+    if size == 0.0 {
+        return Ok(());
+    }
+    if lacks_room(volume) {
+        return Err(no_room(edit, volume, 0));
+    }
+    if size > LARGEST {
+        return Err(Errno::EFBIG.into());
+    }
+    let pages = pages_of(size);
+    let is_first = volume == store::FIRST_VOLUME;
+    // Those of the first volume are not counted.
+    let maps = if is_first { 0 } else { maps_of(pages) as i32 };
+    let all = pages as i32 + maps;
+    if is_first && !head().durable().is(Durable::Worker) {
+        return Ok(());
+    }
+    if is_volume_full(volume, all, maps) {
+        return Err(Errno::ENOSPC.into());
+    }
+    if is_memory_spent(volume, all - 1) {
+        return Err(after_a_save(edit));
+    }
+    Ok(())
 }
 /// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
@@ -407,7 +451,11 @@ pub fn may_have_more(volume: i32, pages: i32) -> bool {
 }
 #[inline(always)]
 fn left_of(volume: i32) -> i32 {
-    let row = mount(volume);
+    let row = mount(if volume == ANONYMOUS {
+        store::FIRST_VOLUME
+    } else {
+        volume
+    });
     row.limit().get() - row.pages().get()
 }
 /// How many pages all files in memory may still get together. Where nothing is saved, those of the first volume are among them:
@@ -433,7 +481,7 @@ pub fn is_memory_spent(volume: i32, pages: i32) -> bool {
 pub fn after_a_save(edit: Edit) -> Refusal {
     if had_changes(edit) {
         // Without a save the disk Worker would write all of it and still have one to end.
-        Need::Save.note(edit.worker().area())
+        Need::Save(0).note(edit.worker().area())
     } else {
         Errno::ENOSPC.into()
     }
@@ -446,7 +494,9 @@ pub fn count_pages(edit: Edit, volume: i32, more: i32) {
     if volume == store::FIRST_VOLUME {
         return;
     }
-    edit.add_hot(mount(volume).pages(), more);
+    if volume != ANONYMOUS {
+        edit.add_hot(mount(volume).pages(), more);
+    }
     if !has_own_room(volume) {
         edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
     }
@@ -670,17 +720,45 @@ pub fn lose_place(edit: Edit, volume: i32) {
 
 // Shorter files
 
-/// Takes away the pages of a file from `keep` on, of `end` that it may have. Only so many in one step: the first page is told that
-/// is still there above `keep`, or `keep` when none is.
+/// Before a file gets pages that may be behind its end, in the same change.
+/// Without this mark a cut does not look for them, and they stay charged.
 #[inline(always)]
+pub fn note_reserved(edit: Edit, row: &Inode) {
+    edit.set(row.mode(), row.mode().get().with(mode_flag::RESERVED));
+}
+
+/// Cut a file in bounded steps. Even a resize to the current length
+/// can remove a reservation beyond EOF. Inlining the map walk into
+/// last-close cleanup makes rename spill to the Wasm memory stack.
+#[inline(never)]
 pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     let row = inode.row();
+    let mode = row.mode().get();
+    let has_mark = mode.has(mode_flag::RESERVED);
+    let end = if has_mark {
+        allocated_end(row, end)
+    } else {
+        end
+    };
+    // drop_maps can discard a saved leaf beyond EOF that allocated_end
+    // cannot see, even when the file stays the same size or grows.
+    edit.add(inode.losses(), 1);
     let left = free_down(edit, inode, end, keep);
+    if has_mark && left <= keep {
+        edit.set(row.mode(), mode.without(mode_flag::RESERVED));
+    }
     if left < row.cut().get() && is_kept(row.volume().get()) {
         edit.set(row.cut(), left);
     }
     drop_maps(edit, inode, left);
     left
+}
+/// Whether the file has any page, in memory or on the disk.
+#[inline(always)]
+pub fn has_pages(row: &Inode) -> bool {
+    row.direct().iter().any(|place| !place.is(Place::Hole))
+        || row.indirect().get() != Place::Hole
+        || row.double().get() != Place::Hole
 }
 /// Behind the last page that the map of a file can name, as far as it goes now. Its size says less when it isn't that of these pages.
 #[inline(always)]
@@ -693,12 +771,47 @@ pub fn most_named(row: &Inode) -> u32 {
     }
     DIRECT
 }
-/// Holes cost next to nothing: a program can make a file of 4 GiB with one call.
+/// A stopped allocation can leave zero pages beyond EOF. Look at most
+/// at the outer map and its last resident leaf, or at the pages that the
+/// row itself names. Do not spend a normal truncate's scan budget on the
+/// unused tail of the address space.
+#[inline(always)]
+fn allocated_end(row: &Inode, end: u32) -> u32 {
+    let (mut map, mut first) = (row.indirect().get(), DIRECT);
+    if let Place::In(maps) = row.double().get() {
+        let start = end.saturating_sub(DOUBLE) / PAGE_WORDS;
+        let resident = |&at: &u32| matches!(maps.map().at(at).get(), Place::In(_));
+        if let Some(at) = (start..PAGE_WORDS).rev().find(resident) {
+            map = maps.map().at(at).get();
+            first = DOUBLE + at * PAGE_WORDS;
+        }
+    }
+    match map {
+        Place::In(leaf) => leaf_end(leaf, first, end),
+        Place::Hole | Place::OnDisk => direct_end(row, end),
+    }
+}
+#[inline(always)]
+fn direct_end(row: &Inode, end: u32) -> u32 {
+    let is_used = |&at: &u32| !row.direct().at(at).is(Place::Hole);
+    let last = (end..DIRECT).rev().find(is_used);
+    last.map_or(end, |at| at + 1)
+}
+/// Even if the last leaf is now empty, earlier ones may still hold pages.
 #[inline(never)]
-fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
+fn leaf_end(leaf: PageId, first: u32, end: u32) -> u32 {
+    for at in (end.saturating_sub(first)..PAGE_WORDS).rev() {
+        if !leaf.map().at(at).is(Place::Hole) {
+            return first + at + 1;
+        }
+    }
+    end.max(first)
+}
+/// Holes cost next to nothing: a program can make a file of 4 GiB with one call.
+#[inline(always)]
+fn free_down(edit: Edit, inode: InodeId, mut index: u32, keep: u32) -> u32 {
     let row = inode.row();
     let mut freed = 0;
-    let mut index = end;
     for _ in 0..store::STEP_LOOKS {
         if index <= keep || freed == store::STEP_PAGES {
             break;
@@ -723,20 +836,18 @@ fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
         }
         freed += 1;
     }
-    // A file that grows has nothing past its end.
     index.max(keep)
 }
 /// Frees the pages of the map that name none of the first `keep` pages.
 #[inline(never)]
 fn drop_maps(edit: Edit, inode: InodeId, keep: u32) {
-    const BEHIND_FIRST: u32 = DIRECT + PAGE_WORDS;
     let row = inode.row();
     if let Place::In(maps) = row.double().get() {
-        for at in keep.saturating_sub(BEHIND_FIRST).div_ceil(PAGE_WORDS)..PAGE_WORDS {
+        for at in keep.saturating_sub(DOUBLE).div_ceil(PAGE_WORDS)..PAGE_WORDS {
             drop_map(edit, maps.map().at(at));
         }
     }
-    if keep <= BEHIND_FIRST {
+    if keep <= DOUBLE {
         drop_map(edit, row.double());
     }
     if keep <= DIRECT {
@@ -744,7 +855,7 @@ fn drop_maps(edit: Edit, inode: InodeId, keep: u32) {
     }
 }
 #[inline(always)]
-fn drop_map(edit: Edit, map: &Word<Place>) {
+pub fn drop_map(edit: Edit, map: &Word<Place>) {
     let place = map.get();
     if place == Place::Hole {
         return;

@@ -12,6 +12,8 @@ const OWN_DISK = pageFile("own-disk.ts")
 
 /** Where a disk Worker in line asks for the owner, and only without a file. */
 const FILE_GATES = "    if (!(await left.folder.hasAny())) await takeFromLeft(left, over)\n"
+/** An end that saves. What it answers after that comes from `isAllSaved`. */
+const LAST_SAVE = "    if (!returning(state)) await this.saveAndClose(w, limitMs)\n"
 
 /** One for each rule and for each exception from one. */
 export const mutants: readonly SuiteMutant[] = [
@@ -389,10 +391,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: OWN_DISK,
-    find: `    if (!returning(state)) await this.saveAndClose(w, limitMs)
-    const isSavedNow = isAllSaved(store)
-`,
-    replace: "    const isSavedNow = true\n",
+    find: LAST_SAVE,
+    replace: "    const isAllSaved = () => true\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {
@@ -415,8 +415,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a tab that leaves without the volume, and with everything saved.
     name: "reports-a-loss-at-every-end",
     file: OWN_DISK,
-    find: "    const isSavedNow = isAllSaved(store)\n",
-    replace: "    const isSavedNow = false\n",
+    find: LAST_SAVE,
+    replace: `${LAST_SAVE}    const isAllSaved = () => false\n`,
     caughtBy: Rule.SAVES_ALL,
   },
   {
@@ -475,8 +475,17 @@ export const mutants: readonly SuiteMutant[] = [
     // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
     name: "lists-the-folder-without-one-more-look",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfCleared(found)\n  return { names: ",
-    replace: "  return { names: ",
+    find: "  await stopIfMoved(look)\n  return listed(look.root)\n",
+    replace: "  return listed(look.root)\n",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // As it was once: the sign is from the middle of a clear, and the files go while the folder is listed. Made in the old folder, the
+    // file breaks the site's files for everybody.
+    name: "makes-its-file-after-a-look-at-the-sign-alone",
+    file: storeFile("disk-file.ts"),
+    find: "  await stopIfMoved(look)\n  if (path",
+    replace: "  await stopIfCleared(foundOf(look.sign))\n  if (path",
     caughtBy: Rule.TELLS_WHY,
   },
   {

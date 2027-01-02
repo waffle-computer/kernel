@@ -10,15 +10,16 @@
 //! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
 //! see [`ends_before`]. Programs in the system image are read in place, see [`read_in_image`].
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, changed, kind_of};
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::{ask_for, ends_before, is_lost};
+use crate::loads::{ask_for, ends_before, is_lost, stop_of};
+use crate::mappings::access::{self, Source};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{page_index, page_offset, place_of};
 use crate::writes::{AT_POSITION, Spot};
 use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
-use abi::layout::{Device, Errno, FileKind, FileType, moved, told};
+use abi::layout::{Device, Errno, FileKind, FileType, mode_flag, moved, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::host;
@@ -41,6 +42,7 @@ pub const NO_FILE: u32 = u32::MAX;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     let step = Step(how);
     let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
@@ -264,6 +266,7 @@ fn read_directory(
 #[unsafe(no_mangle)]
 pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     let step = Step(how);
     let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
@@ -349,6 +352,7 @@ fn read_at_place(
             && tries < TRIES
             && !is_heard(told::READ)
             && let Some(reader) = Reader::of(file)
+            && !reader.marked()
         {
             reader.look_at(me, position, bytes)
         } else {
@@ -357,14 +361,19 @@ fn read_at_place(
                 can_go_on(locked.quiet(), file)?;
                 keep(locked, me, file, step);
                 let reader = Reader::with_bytes(locked.quiet(), file);
-                let count = reader.copy(me.area().stage(), position, bytes)?;
+                let count = reader.under_lock(locked.quiet(), me, position, bytes)?;
+                if count & moved::NEEDS_MORE != 0 {
+                    hold(locked, me, file);
+                }
                 reader.tell(locked, count, step);
                 Ok(count)
             })
         };
         match copied {
             Ok(count) => return Ok(count),
-            Err(Halt::Refused(refusal)) => return Err(refusal.into()),
+            Err(Halt::Refused(refusal)) => {
+                return Err(stop_of(refusal.into(), outside, me, fd, step));
+            }
             Err(Halt::Torn(())) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let read = Wanted {
@@ -392,12 +401,14 @@ pub fn read_behind(
     }
     let mut tries = 0;
     loop {
-        let copied = if tries < TRIES {
+        let copied = if tries < TRIES && !reader.marked() {
             reader.look_at(me, position, bytes)
         } else {
             lock::with(outside, me.worker, |locked| {
                 reader.inode.with_bytes(locked.quiet());
-                reader.copy(me.area().stage(), position, bytes)
+                reader
+                    .under_lock(locked.quiet(), me, position, bytes)
+                    .map(|count| count & !moved::NEEDS_MORE)
             })
         };
         match copied {
@@ -410,12 +421,7 @@ pub fn read_behind(
                 if page > page_index(position) {
                     return Ok((page as f64 * PAGE_BYTES as f64 - position) as u32);
                 }
-                // Under pressure, reading ahead can evict the page we asked for.
-                if head().pages_left().get() < (page_count() >> 2) as i32 {
-                    return Err(Need::Page(reader.inode, page).note(me.area()));
-                }
-                let count = pages_from(page, position, bytes);
-                return Err(Need::Pages(reader.inode, page, count).note(me.area()));
+                return Err(need_from(reader.inode, page, position, bytes).note(me.area()));
             }
         }
     }
@@ -586,6 +592,7 @@ fn read_file(
             && file.row().refs().is(1)
             && !is_heard(told::READ)
             && let Some(reader) = Reader::of(file)
+            && !reader.marked()
         {
             reader.step_alone(me, bytes)
         } else {
@@ -593,7 +600,9 @@ fn read_file(
         };
         match copied {
             Ok(count) => return Ok(count),
-            Err(Halt::Refused(refusal)) => return Err(refusal.into()),
+            Err(Halt::Refused(refusal)) => {
+                return Err(stop_of(refusal.into(), outside, me, fd, step));
+            }
             Err(Halt::Torn(())) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let read = Wanted {
@@ -637,7 +646,9 @@ impl Wanted {
                 .unpack()
             {
                 Ok(count) => return Ok(count),
-                Err(Halt::Refused(refusal)) => return Err(refusal.into()),
+                Err(Halt::Refused(refusal)) => {
+                    return Err(stop_of(refusal.into(), outside, me, fd, step));
+                }
                 // That one has left meanwhile.
                 Err(Halt::Cold(page)) => missing = page,
                 Err(Halt::Torn(())) => {}
@@ -670,7 +681,8 @@ impl Wanted {
                 return Err(Halt::Torn(()));
             }
             let part = there as u32;
-            let count = reader.copy(me.area().stage(), from, part)?;
+            let result = reader.under_lock(locked.quiet(), me, from, part)?;
+            let count = result & !moved::NEEDS_MORE;
             keep(locked, me, file, step);
             if self.spot.is_position() {
                 let left = if is_last { 0 } else { self.bytes - count };
@@ -678,13 +690,22 @@ impl Wanted {
                 locked.set(reader.position, from + (count + rest) as f64);
             }
             reader.tell(locked, count, step);
-            Ok(if count == part && !is_last {
-                count | moved::NEEDS_MORE
-            } else {
-                count
-            })
+            if result == count && (count != part || is_last) {
+                return Ok(count);
+            }
+            hold(locked, me, file);
+            Ok(count | moved::NEEDS_MORE)
         }))
     }
+}
+/// What a read of `bytes` from `position` on needs, when the page `first` is the first one that is not here.
+#[inline(always)]
+pub(crate) fn need_from(inode: InodeId, first: u32, position: f64, bytes: u32) -> Need {
+    // Under pressure, reading ahead can evict the page we asked for.
+    if head().pages_left().get() < (page_count() >> 2) as i32 {
+        return Need::Page(inode, first);
+    }
+    Need::Pages(inode, first, pages_from(first, position, bytes))
 }
 /// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.
 #[inline(always)]
@@ -748,6 +769,23 @@ impl Reader {
             tell_open(me, told::READ, self.inode, self.handle);
         }
     }
+    #[inline(always)]
+    fn marked(self) -> bool {
+        self.row.mode().get().has(mode_flag::MEMORY_OBJECT)
+    }
+    /// A prefix ending at a mapping boundary continues like the prefix of
+    /// a cold read. Reserve the position for the whole call just once.
+    #[inline(always)]
+    fn under_lock(self, quiet: Quiet, me: Caller, from: f64, bytes: u32) -> Result<u32, Halt> {
+        let count = match access::read(quiet, me, self.inode, from, bytes)? {
+            Source::Home(count) => count,
+            Source::Pages(count) => self.copy(me.area().stage(), from, count)?,
+        };
+        if count < bytes.min(STAGE_BYTES) && from + (count as f64) < self.row.size().get() {
+            return Ok(count | moved::NEEDS_MORE);
+        }
+        Ok(count)
+    }
     /// Without the lock: nobody else has this open file.
     #[inline(always)]
     fn step_alone(self, me: Caller, bytes: u32) -> Result<u32, Halt> {
@@ -768,14 +806,14 @@ impl Reader {
         let copied = self.copy(me.area().stage(), position, bytes);
         me.area().fence().settle_loads();
         // What was read holds together only if nothing has changed since then.
-        if seen & 1 != 0 || self.row.seq().load() != seen {
+        if seen & 1 != 0 || self.row.seq().load() != seen || self.marked() {
             return Err(Halt::Torn(()));
         }
         copied
     }
     /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
-    fn copy(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
+    pub(crate) fn copy(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
         let left = self.row.size().get() - from;
         // A position is a number for JavaScript, so it could be none.
         if left <= 0.0 || left.is_nan() {
@@ -860,12 +898,24 @@ fn step_shared(
         can_go_on(locked.quiet(), file)?;
         let reader = Reader::with_bytes(locked.quiet(), file);
         let from = reader.position.get();
-        let count = reader.copy(me.area().stage(), from, bytes)?;
+        let result = reader.under_lock(locked.quiet(), me, from, bytes)?;
+        let count = result & !moved::NEEDS_MORE;
         keep(locked, me, file, step);
-        let whole = whole(me, from, bytes, count, reader.row.size().get());
+        let whole = if result != count {
+            hold(locked, me, file);
+            count
+                + leave(
+                    me,
+                    from + count as f64,
+                    bytes - count,
+                    reader.row.size().get(),
+                )
+        } else {
+            whole(me, from, bytes, count, reader.row.size().get())
+        };
         locked.set_hot(reader.position, from + whole as f64);
         reader.tell(locked, count, step);
-        Ok(count)
+        Ok(result)
     })
 }
 /// One that was just loaded for this very read has to be read once more before it counts. Only a hint for the disk Worker.

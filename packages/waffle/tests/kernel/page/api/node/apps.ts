@@ -17,18 +17,21 @@ import {
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
-import { createRuntime } from "../../../../../index.ts"
+import { createRuntime, type Runtime } from "../../../../../index.ts"
 import { installPrograms } from "../../../../../programs/index.ts"
 import type { HostSetup } from "./host.ts"
 
 const [, script, setup, name, folder] = process.argv
 const ENDLESS = "/usr/bin/endless"
 const LATER_MS = 500
+const LOOK_MS = 20
+const COMPUTED_US = 1_000_000
 
 const hashOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex")
 /** Says of a program that its build has prepared it. The runtime then trusts it to look for signals. */
@@ -37,6 +40,22 @@ function falseReceipt(bytes: Uint8Array): PreparedReceipt {
   const identity = { bytes: bytes.length, sha256 }
   const what = { source: identity, output: identity, profile: InterruptProfile.Ordinary }
   return { revision: WAFFLIFY_REVISION, ...what, fork: null, functions: [] }
+}
+/**
+ * What the program prints is no proof yet: it could still be in that call when the runtime ends it, and would end there like any other.
+ * Only its loop uses the processor for so long.
+ */
+async function untilItComputes(runtime: Runtime): Promise<void> {
+  const seen: { before?: NodeJS.CpuUsage; end?: string } = {}
+  const onChunk = (): undefined => void (seen.before ??= process.cpuUsage())
+  runtime.run(ENDLESS, [], { stdout: { onChunk } }).then(
+    ({ exit }) => (seen.end = JSON.stringify(exit)),
+    (error) => (seen.end = String(error)),
+  )
+  const computes = (): boolean =>
+    seen.before !== undefined && process.cpuUsage(seen.before).user >= COMPUTED_US
+  while (seen.end === undefined && !computes()) await sleep(LOOK_MS)
+  if (seen.end !== undefined) console.log(`the program has ended: ${seen.end}`)
 }
 /** Something else than the runtime's end has to end this process, if a thread is still there. */
 function exitLater(): void {
@@ -129,10 +148,7 @@ export const apps = {
     const runtime = createRuntime({ onError: (error) => console.log(String(error)) })
     const program = { path: ENDLESS, source: async () => bytes, prepared: falseReceipt(bytes) }
     await installPrograms(runtime, [{ name: "endless", programs: [program] }])
-    const computes = Promise.withResolvers<void>()
-    const onChunk = (): undefined => void computes.resolve()
-    runtime.run(ENDLESS, [], { stdout: { onChunk } }).catch(() => {})
-    await computes.promise
+    await untilItComputes(runtime)
     await runtime.dispose()
     console.log("disposed")
     exitLater()

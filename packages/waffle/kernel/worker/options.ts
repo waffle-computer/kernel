@@ -5,8 +5,10 @@ import type { Question } from "./task/questions.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./instances/memory-budget.ts"
-import type { Compiled, CompiledFile } from "./program.ts"
+import type { Compiled, CompiledFile, Image } from "./program.ts"
 import type { ProgramsElsewhere } from "./program-file.ts"
+import type { Host } from "./host.ts"
+import type { MappedThreads } from "../shared-memory/lifetime/contract.ts"
 import type { SlotLimits } from "./instances/slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -25,8 +27,10 @@ export interface Forking {
   /** Its number, see `CopiesFile`. */
   readonly id: number
   readonly module: WebAssembly.Module
-  /** A copy of its file, which only the way without the build's files needs. */
-  readonly bytes: () => Uint8Array<ArrayBuffer>
+  /** A copy of its file, which only the way without the build's files needs. The page has it when the system image doesn't. */
+  readonly bytes: () => Uint8Array<ArrayBuffer> | undefined
+  /** What the page has brought instead. Without memory the copies are made again, and a package should not bring this each time. */
+  brought?: Uint8Array
 }
 export interface Copies {
   readonly module: WebAssembly.Module
@@ -59,8 +63,8 @@ export interface HostOptions {
   readonly complain?: (problem: string) => void
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
-  /** Tell the other Workers about a program that this one compiled. */
-  readonly share?: (compiled: Compiled) => void
+  /** Tell the other Workers about a program that this one compiled. `bytes` are for the page: see `page/fork/program-bytes.ts`. */
+  readonly share?: (compiled: Compiled, bytes?: Uint8Array) => void
   /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
   /** Tell them about a shared memory that this one made. */
@@ -83,6 +87,8 @@ export interface HostOptions {
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
   readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
+  /** What programs with shared mappings need. Without it none can have any. */
+  readonly mappings?: (host: Host) => MappedThreads<Image>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
 }
@@ -99,6 +105,8 @@ export interface Counters {
   /** Programs started in, and shells moved to, another Worker. */
   sent: number
   moved: number
+  /** Programs that went back to where they were sent from, because there was no memory for them here. */
+  returned: number
   taken: number
   /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
   takenMs: number

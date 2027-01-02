@@ -34,7 +34,8 @@ interface Checks {
   two_steps(worker: number, first: number, second: number, how: Ending): number
   /** The first step alone, ended with the wrong savepoint, and then the change is refused. */
   step_while_open(worker: number, first: number): number
-  processes(caller: number): bigint
+  /** Every process as a line on the stage. How many bytes that is stands in `more`. */
+  processes(caller: number): number
   /** A text with parts of these lengths. How long it is then. */
   endless_text(worker: number, first: number, second: number): number
 }
@@ -45,7 +46,6 @@ enum Ending {
   /** The Worker ends with the lock. */
   GONE = 2,
 }
-const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
 const NOT_THEIRS = -(2 ** 31)
 /** Whoever looks after a Worker that is gone. */
@@ -217,15 +217,14 @@ for (const [build, code] of Object.entries({ plain: module, paused })) {
  */
 {
   const h = new Hand(false)
-  const { kernel, words } = h.world
-  const [before, undone] = [demandOf(h), words[G.WordsUndone]!]
-  const what = "the host in TypeScript"
+  const { kernel } = h.world
+  const before = demandOf(h)
+  const what = "the host that waits"
   leaveHalfWay(h)
   looksLike(`${what}, stopped`, h, { lock: WORKER + 1, undo: 1, demand: CHANGED })
   kernel.core = undefined
   kernel.awaitLock()
   looksLike(`${what}, repaired`, h, { lock: 0, undo: 0, demand: before })
-  equal(`${what}: words put back`, words[G.WordsUndone]! - undone, 1)
   goesOn(what, h)
 }
 /** What others may do to the lock of a Worker that is gone, while somebody takes it over. */
@@ -438,13 +437,11 @@ wrong.push(
 {
   const h = new Hand(false)
   const { kernel, tasks, words, at } = h.world
-  const packed = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
-  const bytes = Number(BigInt.asUintN(32, packed))
-  equal("the answer", Number(packed >> ANSWER_SHIFT), Answer.DONE)
-  const stage = areaOf(memories.get(kernel.memory)!, at, WORKER).slice(
-    AREA.STAGE,
-    AREA.STAGE + bytes,
-  )
+  const answer = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
+  equal("the answer", answer, Answer.DONE)
+  const area = areaOf(memories.get(kernel.memory)!, at, WORKER)
+  const bytes = new DataView(area.buffer, area.byteOffset).getUint32(AREA.MORE, true)
+  const stage = area.slice(AREA.STAGE, AREA.STAGE + bytes)
   const parentOf = (slot: number): string => {
     const parent = kernel.proc(slot, P.Parent)
     return parent < 0 ? "" : ` of the parent in row ${parent}`

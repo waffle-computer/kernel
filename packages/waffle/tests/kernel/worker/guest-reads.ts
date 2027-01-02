@@ -26,6 +26,9 @@ import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { guests, makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
+import { FileImports } from "../../../kernel/shared-memory/files/imports.ts"
+import { publishFor } from "../../../kernel/shared-memory/files/publish.ts"
+import { workerFiles } from "../../../kernel/shared-memory/files/worker.ts"
 import { fail, Reader, Writer } from "../../../interrupt/binary.ts"
 import { Cursor, instruction, skipLocals } from "../../../memory/code.ts"
 import {
@@ -39,6 +42,7 @@ import {
   WasmValType,
 } from "../../../memory/wasm-format.ts"
 import { ChangingGuest, flip } from "../abi/changing.ts"
+import { plainName } from "../core/files.ts"
 import type { World } from "../world.ts"
 
 // The module with a call to the test behind each load
@@ -171,7 +175,7 @@ class Watching {
     const count = reader.u32()
     const from = reader.position
     for (let left = count; left > 0; left--) {
-      const name = `${reader.name()}.${reader.name()}`
+      const name = `${reader.name()}.${plainName(reader.name())}`
       const kind = reader.byte()
       if (kind === WasmImportKind.Function) this.calls.push(name)
       this.skipImport(reader, kind)
@@ -714,7 +718,12 @@ export class GuestReads {
 // Programs behind lanes
 
 /** With these the module says that it has to wait. */
-const WAITS: ReadonlySet<string> = new Set(["host.wait", "host.wait_once", "host.wait_on"])
+const WAITS: ReadonlySet<string> = new Set([
+  "host.wait",
+  "host.wait_once",
+  "host.wait_on",
+  "host.file_wait",
+])
 const NEVER = new Promise<void>(() => {})
 /** One call of a program behind a lane. */
 export interface LaneOutcome {
@@ -756,6 +765,7 @@ export class LaneReads {
       calls,
       promisedWaits<Task>(calls, () => NEVER),
       { note: (answer) => this.note(answer), take: () => this.take() },
+      new FileImports(workerFiles(core, publishFor(core))),
     )
     for (const { module: space, name } of offeredBy(module))
       (this.imports[space] ??= {})[name] = (() => -ENOSYS) as WebAssembly.ImportValue

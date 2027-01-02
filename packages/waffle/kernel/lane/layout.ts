@@ -43,7 +43,11 @@ export enum Turn {
 }
 export enum Reply {
   Done = 0,
-  /** Run the program's signal handlers, say so with `Special.Handled`, and wait for the answer to the call itself. */
+  /**
+   * Run the program's signal handlers, say so with `Special.Handled`, and wait for the answer to the call itself. When that is
+   * over, `L.Result` has its result already, and the program copies what the call has told before its handlers run, for they may
+   * look at that or jump out. Otherwise `L.Result` is `BLOCK`.
+   */
   Handle = 1,
   /** The process is over. */
   Gone = 2,

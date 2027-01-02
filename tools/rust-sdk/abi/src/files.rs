@@ -1,6 +1,6 @@
 use crate::macros::{assert_same_set, set_of};
 use core::ffi::CStr;
-use core::ptr;
+use core::{ptr, slice};
 use libc::*;
 
 unsafe extern "C" {
@@ -80,9 +80,7 @@ fn find(dir: *mut DIR, ino: ino_t) -> bool {
         if entry.is_null() {
             return false;
         }
-        // The C flexible member extends past Rust's zero-length d_name.
-        let field: *const [c_char; 0] = unsafe { ptr::addr_of!((*entry).d_name) };
-        let name = unsafe { CStr::from_ptr(field.cast()) };
+        let name = unsafe { CStr::from_ptr(ptr::addr_of!((*entry).d_name).cast()) };
         if name == NAME {
             return unsafe { (*entry).d_ino == ino && (*entry).d_type == DT_REG };
         }
@@ -174,7 +172,9 @@ fn temporary_file() {
         let opath = otemp.as_mut_ptr().cast();
         let ofd = mkostemp(opath, O_CLOEXEC);
         assert!(ofd >= 0 && check_fd(ofd, FD_CLOEXEC));
-        assert_eq!(posix_fallocate(ofd, 0, 1), ENOSYS);
+        assert_eq!(posix_fallocate(ofd, 1, 4096), 0);
+        assert_eq!(fstat(ofd, &mut st), 0);
+        assert_eq!(st.st_size, 4097);
         assert_eq!(close(ofd), 0);
         assert_eq!(unlink(opath), 0);
     }
@@ -235,10 +235,16 @@ fn anonymous_mapping() {
 
 fn shared_memory_files() {
     unsafe {
-        *__errno_location() = 0;
         let fd = memfd_create(c"abi-memfd".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC);
-        assert_eq!(fd, -1);
-        assert_eq!(*__errno_location(), ENOSYS);
+        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
+        assert_eq!(fcntl(fd, F_GET_SEALS), 0);
+        assert_eq!(ftruncate(fd, PAGE as off_t), 0);
+        assert_eq!(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK), 0);
+        assert_eq!(fcntl(fd, F_GET_SEALS), F_SEAL_SHRINK);
+        *__errno_location() = 0;
+        assert_eq!(ftruncate(fd, 0), -1);
+        assert_eq!(*__errno_location(), EPERM);
+        assert_eq!(close(fd), 0);
 
         let shm_name = c"/waffle-abi-shm".as_ptr();
         let shm = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, MODE);
@@ -257,8 +263,18 @@ fn shared_memory_files() {
             shm,
             0,
         );
-        assert_eq!(mapped, MAP_FAILED);
-        assert_eq!(*__errno_location(), ENOSYS);
+        if cfg!(target_feature = "atomics") {
+            assert_ne!(mapped, MAP_FAILED);
+            assert_eq!(slice::from_raw_parts(mapped.cast::<u8>(), 3), b"shm");
+            *mapped.cast::<u8>() = b'S';
+            assert_eq!(pread(shm, sbuf.as_mut_ptr().cast(), 3, 0), 3);
+            assert_eq!(&sbuf, b"Shm");
+            assert_eq!(munmap(mapped, PAGE), 0);
+        } else {
+            // Only a program with shared memory can map a file as shared.
+            assert_eq!(mapped, MAP_FAILED);
+            assert_eq!(*__errno_location(), ENOTSUP);
+        }
         assert_eq!(close(shm), 0);
         assert_eq!(shm_unlink(shm_name), 0);
     }

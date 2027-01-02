@@ -2,6 +2,7 @@
 import { afterEach, expect } from "bun:test"
 import { engine } from "../../../kernel/worker/program.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { ProgramEntry } from "../../../kernel/shared-memory/entry/program-entry.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -65,10 +66,15 @@ enum Moment {
 }
 type Meanwhile = Partial<Record<Moment, (parent: Task, host: Watched) => void>>
 
+/** What a program with shared mappings has for a fork. */
+type Mapped = Pick<ProgramEntry, "outside">
+
 /** Says at each moment of a fork where that is. */
 class Watched extends SuspendHost {
   meanwhile: Meanwhile = {}
   signals!: HostSignals
+  /** While it asks for a child, each program has this. */
+  mapped: ((host: Watched) => Mapped) | undefined
   /** The memory of the parent. It stays as it was left. */
   memory: Uint8Array | undefined
   /** What a parent still has when it hears that there is no child. */
@@ -110,7 +116,10 @@ class Watched extends SuspendHost {
     return super.beginThread(...given)
   }
   override async forkCall(p: Task, record: number): Promise<number> {
+    const { place } = p.image!
+    if (this.mapped) Object.assign(place, { entry: this.mapped(this) })
     const answer = await super.forkCall(p, record)
+    if (this.mapped) Object.assign(place, { entry: undefined })
     if (answer > 0) this.meanwhile[Moment.Begun]?.(p, this)
     else if (!this.calls.gone(p)) this.attempts.push(this.attemptOf(p))
     return answer
@@ -182,11 +191,17 @@ async function runsOn(host: SuspendHost, program: Uint8Array) {
   return { code, signal, out }
 }
 /** Runs one program on a kernel of its own, and looks at what it has left there. */
-async function forks(program: Uint8Array, meanwhile: Meanwhile = {}, memories?: number) {
+async function forks(
+  program: Uint8Array,
+  meanwhile: Meanwhile = {},
+  memories?: number,
+  mapped?: Watched["mapped"],
+) {
   const host = (await bootReleased({ diagnostic: () => {}, Host: Watched })) as Watched
   // Signals come from another Worker.
   host.signals = new HostSignals((await besideHost(host, host.kernel.worker + 1)).kernel)
   host.meanwhile = meanwhile
+  host.mapped = mapped
   if (memories !== undefined) limitMemories(host.kernel, memories * ONE)
   const end = await runsOn(host, program)
   const { kernel, attempts } = host
@@ -201,6 +216,28 @@ const ends = (code: number) => ({ code, signal: 0, out: "", wentOn: 0 })
 testReleased("a child has a copy of the memory, and what it writes stays there", async () => {
   expect(await forks(keepsApart)).toEqual(ends(KEPT_APART))
   expect(await forks(keepsApartAlone)).toEqual(ends(KEPT_APART))
+})
+testReleased("the memory is copied while the program is out of its shared mappings", async () => {
+  const seen: string[] = []
+  const entry = (): Mapped => ({
+    async outside(p, work) {
+      seen.push("out")
+      await work(p)
+      seen.push("in")
+    },
+  })
+  const copied = (): void => void seen.push("copied")
+  const end = await forks(keepsApart, { [Moment.Copied]: copied }, undefined, entry)
+  expect(end).toEqual(ends(KEPT_APART))
+  expect(seen).toEqual(["out", "copied", "in"])
+})
+testReleased("a parent that is killed before it is out of its mappings has no child", async () => {
+  // The work is left out then.
+  const entry = (host: Watched): Mapped => ({
+    outside: async (p) => host.signalTo(p, Signal.KILL),
+  })
+  const end = await forks(speaksBesideThread, {}, undefined, entry)
+  expect(end).toEqual({ code: 0, signal: Signal.KILL, out: "", wentOn: 0 })
 })
 testReleased("a child ends when its function returns or fails", async () => {
   expect(await forks(childThat(RETURNS))).toEqual(ends(0))

@@ -113,12 +113,12 @@ index 436062c..0a73407 100644
 +++ b/std/src/os/unix/mod.rs
 @@ -33,10 +33,14 @@
  #![doc(cfg(unix))]
-
+ 
  // Use linux as the default platform when documenting on other platforms like Windows
 -#[cfg(doc)]
 +#[cfg(all(doc, not(target_os = "waffle")))]
  use crate::os::linux as platform;
-
+ 
 -#[cfg(not(doc))]
 +#[cfg(target_os = "waffle")]
 +#[path = "waffle.rs"]
@@ -128,6 +128,29 @@ index 436062c..0a73407 100644
  mod platform {
      #[cfg(target_os = "aix")]
      pub use crate::os::aix::*;
+diff --git a/std/src/os/unix/process.rs b/std/src/os/unix/process.rs
+index 9fa731d..94afa44 100644
+--- a/std/src/os/unix/process.rs
++++ b/std/src/os/unix/process.rs
+@@ -241,6 +241,18 @@ impl CommandExt for process::Command {
+     where
+         F: FnMut() -> io::Result<()> + Send + Sync + 'static,
+     {
++        // Only this generic function names libc's entry. It is compiled in the crate that calls
++        // it, so programs without closures don't link the entry.
++        #[cfg(all(target_os = "waffle", target_has_threads))]
++        {
++            unsafe extern "C" {
++                fn __waffle_fork_call(
++                    child: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
++                    argument: *mut libc::c_void,
++                ) -> libc::pid_t;
++            }
++            self.as_inner_mut().fork_with(__waffle_fork_call);
++        }
+         self.as_inner_mut().pre_exec(Box::new(f));
+         self
+     }
 diff --git a/std/src/os/unix/waffle.rs b/std/src/os/unix/waffle.rs
 new file mode 100644
 index 0000000..0d5f67a
@@ -155,13 +178,13 @@ index 197931d..da97638 100644
      target_os = "hermit",
      target_os = "l4re",
 diff --git a/std/src/sys/env_consts.rs b/std/src/sys/env_consts.rs
-index b14160c..c8a1b2a 100644
+index b14160c..2730cce 100644
 --- a/std/src/sys/env_consts.rs
 +++ b/std/src/sys/env_consts.rs
 @@ -378,7 +378,18 @@ pub mod os {
      pub const EXE_EXTENSION: &str = "";
  }
-
+ 
 -#[cfg(all(target_family = "wasm", not(any(target_os = "emscripten", target_os = "linux"))))]
 +#[cfg(target_os = "waffle")]
 +pub mod os {
@@ -340,7 +363,7 @@ index 613397e..643ae7d 100644
 @@ -2393,7 +2406,12 @@ pub fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
      Err(io::const_error!(io::ErrorKind::Unsupported, "lchown not supported by vxworks"))
  }
-
+ 
 -#[cfg(not(any(target_os = "fuchsia", target_os = "vxworks", target_os = "wasi")))]
 +#[cfg(not(any(
 +    target_os = "fuchsia",
@@ -409,7 +432,7 @@ index e4a1879..8c0d21d 100644
 +++ b/std/src/sys/pal/unix/mod.rs
 @@ -49,10 +49,20 @@ pub unsafe fn init(argc: isize, argv: *const *const u8, sigpipe: u8) {
      }
-
+ 
      unsafe fn sanitize_standard_fds() {
 +        // An exec can inherit only stdout and have no preopen for /dev/null.
 +        #[cfg(target_os = "waffle")]
@@ -466,7 +489,7 @@ index b430ff5..3498e35 100644
 +    target_os = "waffle",
  )))]
  #![forbid(unsafe_op_in_unsafe_fn)]
-
+ 
 diff --git a/std/src/sys/paths/unix.rs b/std/src/sys/paths/unix.rs
 index e023451..64d9c5c 100644
 --- a/std/src/sys/paths/unix.rs
@@ -495,8 +518,30 @@ index 86397ec..de853a7 100644
          ) => unsafe {
              cvt(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC))?;
              Ok((Pipe::from_raw_fd(fds[0]), Pipe::from_raw_fd(fds[1])))
+diff --git a/std/src/sys/process/unix/common.rs b/std/src/sys/process/unix/common.rs
+index 4f281a4..a3890ff 100644
+--- a/std/src/sys/process/unix/common.rs
++++ b/std/src/sys/process/unix/common.rs
+@@ -107,6 +107,8 @@ pub struct Command {
+     create_pidfd: bool,
+     pgroup: Option<pid_t>,
+     setsid: bool,
++    #[cfg(target_os = "waffle")]
++    pub(super) fork: Option<super::imp::Fork>,
+ }
+ 
+ // passed to do_exec() with configuration of what the child stdio should look
+@@ -187,6 +189,8 @@ impl Command {
+             create_pidfd: false,
+             pgroup: None,
+             setsid: false,
++            #[cfg(target_os = "waffle")]
++            fork: None,
+         }
+     }
+ 
 diff --git a/std/src/sys/process/unix/unix.rs b/std/src/sys/process/unix/unix.rs
-index aa47fcb..7334c0e 100644
+index aa47fcb..9cd02ab 100644
 --- a/std/src/sys/process/unix/unix.rs
 +++ b/std/src/sys/process/unix/unix.rs
 @@ -5,6 +5,7 @@ use libc::{c_int, pid_t};
@@ -515,42 +560,194 @@ index aa47fcb..7334c0e 100644
 +use crate::{fmt, sys};
 +#[cfg(not(target_os = "waffle"))]
 +use crate::mem;
-
+ 
  cfg_select! {
      any(target_os = "nto", target_os = "qnx") => {
-@@ -57,8 +60,6 @@ impl Command {
+@@ -47,18 +50,47 @@ cfg_select! {
+     _ => {}
+ }
+ 
++// The pipe or socket that tells the parent whether the child's exec worked.
++#[cfg(target_os = "linux")]
++type ExecPipe = sys::net::Socket;
++#[cfg(not(target_os = "linux"))]
++type ExecPipe = sys::pipe::Pipe;
++
++/// `__waffle_fork_call` of libc. It calls the function with the argument in a child that has a
++/// copy of the memory, and returns only in the parent.
++#[cfg(target_os = "waffle")]
++pub type ForkCall = unsafe extern "C" fn(
++    unsafe extern "C" fn(*mut libc::c_void) -> c_int,
++    *mut libc::c_void,
++) -> pid_t;
++
++/// What `spawn` needs for a command with a closure. Both are reached only through this value, so
++/// a program that never calls `pre_exec` links neither.
++#[cfg(target_os = "waffle")]
++#[derive(Copy, Clone)]
++pub struct Fork {
++    call: ForkCall,
++    spawn: fn(
++        &mut Command,
++        ForkCall,
++        StdioPipes,
++        ChildPipes,
++        Option<CStringArray>,
++    ) -> io::Result<(Process, StdioPipes)>,
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // Command
+ ////////////////////////////////////////////////////////////////////////////////
+ 
++const CLOEXEC_MSG_FOOTER: [u8; 4] = *b"NOEX";
++
+ impl Command {
+     pub fn spawn(
+         &mut self,
          default: Stdio,
          needs_stdin: bool,
      ) -> io::Result<(Process, StdioPipes)> {
 -        const CLOEXEC_MSG_FOOTER: [u8; 4] = *b"NOEX";
 -
          let envp = self.capture_env();
-
+ 
          if self.saw_nul() {
-@@ -74,6 +75,22 @@ impl Command {
+@@ -74,6 +106,39 @@ impl Command {
              return Ok((ret, ours));
          }
-
+ 
 +        #[cfg(target_os = "waffle")]
-+        return Err(Error::UNSUPPORTED_PLATFORM);
++        return match self.fork {
++            Some(fork) if !self.changes_identity() => {
++                (fork.spawn)(self, fork.call, ours, theirs, envp)
++            }
++            _ => Err(Error::UNSUPPORTED_PLATFORM),
++        };
 +
 +        #[cfg(not(target_os = "waffle"))]
 +        self.spawn_with_fork(ours, theirs, envp)
 +    }
 +
-+    #[cfg(not(target_os = "waffle"))]
++    #[cfg(target_os = "waffle")]
++    #[cfg_attr(not(target_has_threads), allow(dead_code))]
++    pub fn fork_with(&mut self, call: ForkCall) {
++        self.fork = Some(Fork { call, spawn: Self::spawn_with_fork });
++    }
++
++    #[cfg(target_os = "waffle")]
++    fn changes_identity(&self) -> bool {
++        self.get_uid().is_some()
++            || self.get_gid().is_some()
++            || self.get_groups().is_some()
++            || self.get_chroot().is_some()
++    }
++
 +    fn spawn_with_fork(
 +        &mut self,
++        #[cfg(target_os = "waffle")] fork_call: ForkCall,
 +        ours: StdioPipes,
 +        theirs: ChildPipes,
 +        envp: Option<CStringArray>,
 +    ) -> io::Result<(Process, StdioPipes)> {
-+        const CLOEXEC_MSG_FOOTER: [u8; 4] = *b"NOEX";
-+
          #[cfg(target_os = "linux")]
          let (input, output) = sys::net::Socket::new_pair(libc::AF_UNIX, libc::SOCK_SEQPACKET)?;
-
-@@ -185,6 +202,7 @@ impl Command {
+ 
+@@ -91,36 +156,29 @@ impl Command {
+         // The child calls `mem::forget` to leak the lock, which is crucial because
+         // releasing a lock is not async-signal-safe.
+         let env_lock = sys::env::env_read_lock();
++        #[cfg(not(target_os = "waffle"))]
+         let pid = unsafe { self.do_fork()? };
+ 
++        #[cfg(not(target_os = "waffle"))]
+         if pid == 0 {
+-            crate::panic::always_abort();
+             mem::forget(env_lock); // avoid non-async-signal-safe unlocking
+-            drop(input);
+-            #[cfg(target_os = "linux")]
+-            if self.get_create_pidfd() {
+-                self.send_pidfd(&output);
+-            }
+-            let Err(err) = unsafe { self.do_exec(theirs, envp.as_ref()) };
+-            let errno = err.raw_os_error().unwrap_or(libc::EINVAL) as u32;
+-            let errno = errno.to_be_bytes();
+-            let bytes = [
+-                errno[0],
+-                errno[1],
+-                errno[2],
+-                errno[3],
+-                CLOEXEC_MSG_FOOTER[0],
+-                CLOEXEC_MSG_FOOTER[1],
+-                CLOEXEC_MSG_FOOTER[2],
+-                CLOEXEC_MSG_FOOTER[3],
+-            ];
+-            // pipe I/O up to PIPE_BUF bytes should be atomic, and then
+-            // we want to be sure we *don't* run at_exit destructors as
+-            // we're being torn down regardless
+-            rtassert!(output.write(&bytes).is_ok());
+-            unsafe { libc::_exit(1) }
++            unsafe { self.run_child(input, output, theirs, envp.as_ref()) }
+         }
+ 
++        // SAFETY: the child has its own copy of the memory, so it owns the values in it once more.
++        // It never returns to this function and leaves the lock as it is.
++        #[cfg(target_os = "waffle")]
++        let pid = unsafe {
++            Self::do_fork(fork_call, || {
++                self.run_child(
++                    crate::ptr::read(&input),
++                    crate::ptr::read(&output),
++                    crate::ptr::read(&theirs),
++                    envp.as_ref(),
++                )
++            })?
++        };
++
+         drop(env_lock);
+         drop(output);
+ 
+@@ -164,6 +222,39 @@ impl Command {
+         }
+     }
+ 
++    unsafe fn run_child(
++        &mut self,
++        input: ExecPipe,
++        output: ExecPipe,
++        theirs: ChildPipes,
++        envp: Option<&CStringArray>,
++    ) -> ! {
++        crate::panic::always_abort();
++        drop(input);
++        #[cfg(target_os = "linux")]
++        if self.get_create_pidfd() {
++            self.send_pidfd(&output);
++        }
++        let Err(err) = unsafe { self.do_exec(theirs, envp) };
++        let errno = err.raw_os_error().unwrap_or(libc::EINVAL) as u32;
++        let errno = errno.to_be_bytes();
++        let bytes = [
++            errno[0],
++            errno[1],
++            errno[2],
++            errno[3],
++            CLOEXEC_MSG_FOOTER[0],
++            CLOEXEC_MSG_FOOTER[1],
++            CLOEXEC_MSG_FOOTER[2],
++            CLOEXEC_MSG_FOOTER[3],
++        ];
++        // pipe I/O up to PIPE_BUF bytes should be atomic, and then
++        // we want to be sure we *don't* run at_exit destructors as
++        // we're being torn down regardless
++        rtassert!(output.write(&bytes).is_ok());
++        unsafe { libc::_exit(1) }
++    }
++
+     // WatchOS and TVOS headers mark the `fork`/`exec*` functions with
+     // `__WATCHOS_PROHIBITED __TVOS_PROHIBITED`, and indicate that the
+     // `posix_spawn*` functions should be used instead. It isn't entirely clear
+@@ -185,6 +276,7 @@ impl Command {
      // in the child, and Ok((child_pid, -1)) in the parent.
      #[cfg(not(any(
          target_os = "watchos",
@@ -558,32 +755,44 @@ index aa47fcb..7334c0e 100644
          target_os = "tvos",
          target_os = "nto",
          target_os = "qnx"
-@@ -233,6 +251,15 @@ impl Command {
+@@ -193,6 +285,15 @@ impl Command {
+         cvt(libc::fork())
+     }
+ 
++    // Starts a child that calls `child`, and returns its number in the parent.
++    #[cfg(target_os = "waffle")]
++    unsafe fn do_fork<F: FnMut() -> !>(call: ForkCall, mut child: F) -> Result<pid_t, io::Error> {
++        unsafe extern "C" fn start<F: FnMut() -> !>(child: *mut libc::c_void) -> c_int {
++            unsafe { (*child.cast::<F>())() }
++        }
++        cvt(unsafe { call(start::<F>, (&raw mut child).cast()) })
++    }
++
+     // On QNX SDP, fork can fail with EBADF in case "another thread might have opened
+     // or closed a file descriptor while the fork() was occurring".
+     // Documentation says "... or try calling fork() again". This is what we do here.
+@@ -233,6 +334,11 @@ impl Command {
              return io::const_error!(ErrorKind::InvalidInput, "nul byte found in provided data");
          }
-
+ 
 +        #[cfg(target_os = "waffle")]
-+        if self.get_uid().is_some()
-+            || self.get_gid().is_some()
-+            || self.get_groups().is_some()
-+            || self.get_chroot().is_some()
-+        {
++        if self.changes_identity() {
 +            return Error::UNSUPPORTED_PLATFORM;
 +        }
 +
          match self.setup_io(default, true) {
              Ok((_, theirs)) => {
                  unsafe {
-@@ -297,7 +324,7 @@ impl Command {
+@@ -297,7 +403,7 @@ impl Command {
              cvt_r(|| libc::dup2(fd, libc::STDERR_FILENO))?;
          }
-
+ 
 -        #[cfg(not(target_os = "l4re"))]
 +        #[cfg(not(any(target_os = "l4re", target_os = "waffle")))]
          {
              if let Some(_g) = self.get_groups() {
                  //FIXME: Redox kernel does not support setgroups yet
-@@ -330,6 +357,7 @@ impl Command {
+@@ -330,6 +436,7 @@ impl Command {
                  cvt(libc::setuid(u as uid_t))?;
              }
          }
@@ -591,7 +800,7 @@ index aa47fcb..7334c0e 100644
          if let Some(chroot) = self.get_chroot() {
              #[cfg(not(target_os = "fuchsia"))]
              cvt(libc::chroot(chroot.as_ptr()))?;
-@@ -432,6 +460,7 @@ impl Command {
+@@ -432,6 +539,7 @@ impl Command {
          target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
@@ -599,7 +808,7 @@ index aa47fcb..7334c0e 100644
      )))]
      fn posix_spawn(
          &mut self,
-@@ -452,6 +481,7 @@ impl Command {
+@@ -452,6 +560,7 @@ impl Command {
          target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
@@ -607,8 +816,8 @@ index aa47fcb..7334c0e 100644
      ))]
      fn posix_spawn(
          &mut self,
-@@ -468,7 +498,7 @@ impl Command {
-
+@@ -468,7 +577,7 @@ impl Command {
+ 
          if self.get_gid().is_some()
              || self.get_uid().is_some()
 -            || (self.env_saw_path() && !self.program_is_path())
@@ -616,7 +825,7 @@ index aa47fcb..7334c0e 100644
              || !self.get_closures().is_empty()
              || self.get_groups().is_some()
              || self.get_chroot().is_some()
-@@ -612,7 +642,11 @@ impl Command {
+@@ -612,7 +721,11 @@ impl Command {
          /// Some platforms can set a new working directory for a spawned process in the
          /// `posix_spawn` path. This function looks up the function pointer for adding
          /// such an action to a `posix_spawn_file_actions_t` struct.
@@ -628,8 +837,8 @@ index aa47fcb..7334c0e 100644
 +        )))]
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              use crate::sys::weak::weak;
-
-@@ -648,7 +682,11 @@ impl Command {
+ 
+@@ -648,7 +761,11 @@ impl Command {
          /// of the symbol at compile time or know about it upfront.
          ///
          /// Cygwin doesn't support weak symbol, so just link it.
@@ -642,8 +851,8 @@ index aa47fcb..7334c0e 100644
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              // Our minimum required musl supports this function, so we can just use it.
              Some(libc::posix_spawn_file_actions_addchdir_np)
-@@ -764,7 +802,7 @@ impl Command {
-
+@@ -764,7 +881,7 @@ impl Command {
+ 
              if self.get_setsid() {
                  cfg_select! {
 -                    all(target_os = "linux", target_env = "gnu") => {
@@ -651,8 +860,8 @@ index aa47fcb..7334c0e 100644
                          flags |= libc::POSIX_SPAWN_SETSID as i32;
                      }
                      _ => {
-@@ -777,9 +815,20 @@ impl Command {
-
+@@ -777,9 +894,20 @@ impl Command {
+ 
              // Make sure we synchronize access to the global `environ` resource
              let _env_lock = sys::env::env_read_lock();
 +            #[cfg(target_os = "waffle")]
@@ -667,7 +876,7 @@ index aa47fcb..7334c0e 100644
 +                libc::__waffle_spawnp_with_path(pid, file, actions, attr, argv, child_env, path)
 +            };
              let envp = envp.map(|c| c.as_ptr()).unwrap_or_else(|| *sys::env::environ() as *const _);
-
+ 
 -            #[cfg(not(any(target_os = "nto", target_os = "qnx")))]
 +            #[cfg(not(any(target_os = "nto", target_os = "qnx", target_os = "waffle")))]
              let spawn_fn = libc::posix_spawnp;
@@ -788,7 +997,7 @@ index dfbfc2b..b8a56f6 100644
      target_os = "motor",
      target_os = "vexos",
 diff --git a/std/src/sys/thread/unix.rs b/std/src/sys/thread/unix.rs
-index b7908de..0825992 100644
+index b7908de..7b51f53 100644
 --- a/std/src/sys/thread/unix.rs
 +++ b/std/src/sys/thread/unix.rs
 @@ -6,6 +6,7 @@
@@ -815,14 +1024,22 @@ index b7908de..0825992 100644
  #[cfg(target_os = "vxworks")]
  pub const DEFAULT_MIN_STACK_SIZE: usize = 256 * 1024;
 @@ -155,6 +157,7 @@ impl Drop for Thread {
-
+ 
  pub fn available_parallelism() -> io::Result<NonZero<usize>> {
      cfg_select! {
-+        target_os = "waffle" => Ok(NonZero::<usize>::MIN),
++        all(target_os = "waffle", not(target_feature = "atomics")) => Ok(NonZero::<usize>::MIN),
          any(
              target_os = "android",
              target_os = "emscripten",
-@@ -565,6 +568,7 @@ pub fn sleep(dur: Duration) {
+@@ -166,6 +169,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+             target_os = "cygwin",
+             target_os = "redox",
+             target_os = "wasi",
++            target_os = "waffle",
+         ) => {
+             #[allow(unused_assignments)]
+             #[allow(unused_mut)]
+@@ -565,6 +569,7 @@ pub fn sleep(dur: Duration) {
              target_os = "hurd",
              target_os = "vxworks",
              target_os = "wasi",
@@ -830,7 +1047,7 @@ index b7908de..0825992 100644
          ) => {
              // POSIX specifies that `nanosleep` uses CLOCK_REALTIME, but is not
              // affected by clock adjustments. The timing of `sleep` however should
-@@ -668,6 +672,7 @@ pub fn sleep(dur: Duration) {
+@@ -668,6 +673,7 @@ pub fn sleep(dur: Duration) {
      target_os = "hurd",
      target_os = "vxworks",
      target_os = "wasi",

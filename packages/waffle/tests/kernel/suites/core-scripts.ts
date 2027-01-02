@@ -4,23 +4,32 @@ import { Core } from "../core/builds.ts"
 import { MAKING, makingParts } from "../core/making-parts.ts"
 import { PART, REFUSED, refusalParts } from "../core/refusal-cases.ts"
 import { Engine, When } from "../runner/names.ts"
-import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { MINUTE_MS, ONLY_NEW, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const checkedParts = (script: string, parts: readonly string[]) =>
   parts.map((part) => [script, Core.CHECKED, PART, part] as const)
+
+/** One script in so many processes, because all of its cases take longer than a part may. */
+const checkedShares = (script: string, count: number) =>
+  shares(count).map((share) => [script, Core.CHECKED, share] as const)
 
 /** Those that take longest come first, so that none of them is left at the end. */
 const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // Each part builds the core with its own faults and needs none of the other parts' builds.
   ...checkedParts(REFUSED, refusalParts).concat(checkedParts(MAKING, makingParts)),
+  // These two stop a Worker at every step.
+  ...checkedShares("mapping-resize", 6),
+  ...checkedShares("mapping-checks/stops", 4),
   // It makes all builds in a clean checkout, and some of them again.
   ["fresh-modules", Core.RUST],
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
   ["lane-sockets", Core.RUST],
+  ["lane-passing", Core.CHECKED],
+  ["lane-passing", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
   // Only this build stops before a load. The other cases need no such stop.
@@ -31,6 +40,37 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["waiting", Core.RUST],
   ["memory-groups", Core.CHECKED],
   ["memory-groups", Core.RUST],
+  ["mapping-admission", Core.CHECKED],
+  ["mapping-admission", Core.RUST],
+  ["mapping-access", Core.CHECKED],
+  ["mapping-access", Core.RUST],
+  ["mapping-replacement", Core.CHECKED],
+  ["mapping-replacement", Core.RUST],
+  ["mapping-turns", Core.CHECKED],
+  ["mapping-turns", Core.RUST],
+  ["mapping-checks/stops", Core.RUST],
+  ["mapping-resize", Core.RUST],
+  ["reserved-pages", Core.CHECKED],
+  ["reserved-pages", Core.RUST],
+  // It builds the core with each of its faults.
+  ["reserved-faults", Core.RUST],
+  ["mapping-admission-faults", Core.RUST],
+  ["mapping-futex", Core.CHECKED],
+  ["mapping-futex", Core.RUST],
+  ["mapping-brought", Core.CHECKED],
+  ["mapping-brought", Core.RUST],
+  ["mapping-group-turns", Core.CHECKED],
+  ["mapping-group-turns", Core.RUST],
+  ["mapping-group-runners", Core.CHECKED],
+  ["mapping-group-runners", Core.RUST],
+  ["mapping-group-burial", Core.CHECKED],
+  ["mapping-group-burial", Core.RUST],
+  ["mapping-group-refusals", Core.CHECKED],
+  ["mapping-group-refusals", Core.RUST],
+  ["mapping-group-wait", Core.CHECKED],
+  ["mapping-group-wait", Core.RUST],
+  ["mapping-materialization", Core.CHECKED],
+  ["mapping-materialization", Core.RUST],
   // Only this build can be cut short.
   ["cut-burials", Core.CHECKED],
   ["next-worker", Core.CHECKED],
@@ -44,6 +84,20 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["polls", Core.CHECKED],
   ["polls", Core.RUST],
   ["messages", Core.RUST],
+  ["passing", Core.CHECKED],
+  ["passing", Core.RUST],
+  ["passing-circles", Core.CHECKED],
+  ["passing-circles", Core.RUST],
+  ["bridge-passing", Core.CHECKED],
+  ["bridge-passing", Core.RUST],
+  ["socket-peers", Core.CHECKED],
+  ["socket-peers", Core.RUST],
+  ["passing-edges", Core.CHECKED],
+  ["passing-edges", Core.RUST],
+  ["lost-rings", Core.CHECKED],
+  ["lost-rings", Core.RUST],
+  ["circle-closes", Core.CHECKED],
+  ["circle-closes", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
   ["disk-parts", Core.CHECKED],
@@ -71,6 +125,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["long-reads", Core.RUST],
   ["long-sends", Core.CHECKED],
   ["long-sends", Core.RUST],
+  ["spare-blocks", Core.CHECKED],
+  ["spare-blocks", Core.RUST],
   ["stream-waits", Core.CHECKED],
   ["stream-waits", Core.RUST],
   ["long-writes", Core.CHECKED],
@@ -106,6 +162,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["fork-signals", Core.RUST],
   ["epolls", Core.CHECKED],
   ["epolls", Core.RUST],
+  ["file-watches", Core.CHECKED],
+  ["file-watches", Core.RUST],
+  // It builds the core with a fault.
+  ["file-watch-faults", Core.RUST],
   ["nested-epolls", Core.CHECKED],
   ["nested-epolls", Core.RUST],
   ["only-changes", Core.CHECKED],
@@ -122,6 +182,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["process-files", Core.RUST],
   ["terminal-waits", Core.CHECKED],
   ["terminal-waits", Core.RUST],
+  ["terminal-input", Core.CHECKED],
+  ["terminal-input", Core.RUST],
   ["terminal-names", Core.CHECKED],
   ["terminal-names", Core.RUST],
   ["times", Core.RUST],
@@ -203,7 +265,7 @@ async function runScript(run: TestRun): Promise<void> {
 const suite: Suite = {
   caseNames: () => PARTS.keys(),
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, what its build refuses, and builds after an edit",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, files in messages, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, what its build refuses, and builds after an edit",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

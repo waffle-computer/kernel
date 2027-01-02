@@ -9,7 +9,7 @@
 //! parts. See `kernel/core/making.ts` for what an order says.
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewFile, put_link_text};
-use crate::entries::{free_pieces, pieces, put_pieces};
+use crate::entries::{Beside, free_pieces, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, no_room, touch_file};
 use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
 use crate::missed::{Missed, missing_here};
@@ -344,7 +344,14 @@ impl Work<'_> {
         let Missed {
             directory, name, ..
         } = missed;
-        let new = NewFile::plan_without_room(self.edit, Who::ROOT, directory, name, 0)?;
+        let new = NewFile::plan_without_room(
+            self.edit,
+            Who::ROOT,
+            directory,
+            name,
+            0,
+            Beside::Beginning,
+        )?;
         let maker = Maker {
             kind: FileType::Dir,
             who: if directory == InodeId::ROOT {
@@ -569,7 +576,13 @@ impl Work<'_> {
             Making::Later => (FileType::File, order.text.len(), 0),
             _ => (FileType::File, 0, 0),
         };
-        let new = NewFile::plan_without_room(edit, by, directory, name, rows)?;
+        // A file that a product adds is as any other.
+        let beside = if order.has(making_how::AS_SEEN) {
+            Beside::Nothing
+        } else {
+            Beside::Beginning
+        };
+        let new = NewFile::plan_without_room(edit, by, directory, name, rows, beside)?;
         let flags = if order.has(making_how::OF_IMAGE) {
             mode_flag::OF_IMAGE as u32
         } else {
@@ -623,6 +636,17 @@ impl Work<'_> {
             _ => Ok(()),
         }
     }
+    /// Installation replaces backing pages directly. A live mapping, including
+    /// one being filled, owns the bytes until its last part is detached.
+    #[inline(always)]
+    fn may_replace(self, file: InodeId) -> Result<(), Refusal> {
+        if let Some(object) = crate::memory_files::object(self.edit.quiet(), file)
+            && !object.parts().is(None)
+        {
+            return Err(Errno::EBUSY.into());
+        }
+        Ok(())
+    }
     /// A program of the system becomes the one of the order, with the first change. See `renewals` for the pages that it has from before.
     #[inline(always)]
     fn renew(self, file: InodeId, order: Order) -> Result<(), Refusal> {
@@ -635,6 +659,7 @@ impl Work<'_> {
         if is_same && row.size().get() == order.size() {
             return Ok(());
         }
+        self.may_replace(file)?;
         edit.open(file);
         let former = self.put_text_beside(file, row.source(), order.text)?;
         let times = Times::take(edit.quiet(), self.ms);
@@ -679,6 +704,7 @@ impl Work<'_> {
         if mode.is(FileType::Dir) {
             return Err(Errno::EISDIR.into());
         }
+        self.may_replace(file)?;
         if !mode.is(FileType::File) || self.has_bytes(file, order.text)? {
             return Ok(());
         }

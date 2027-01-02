@@ -736,14 +736,10 @@ test("a process gets the name that it writes", () => {
 const NOT_HERE: ReadonlySet<string> = new Set(
   ["proc_exit", "fd_close", "fd_renumber"].map((name) => `${WASI}.${name}`).concat(`${FS}.fd_lock`),
 )
-/** No program is built with these any more. */
-const RETIRED = ["exec_access", "inherited_fd", "interrupted", "job_of", "kill_job", "wait_job"]
-  .concat("pipe", "poll")
-  .map((name) => `${PROC}.${name}`)
 const isPointer = ({ kind }: Part): boolean => kind !== Kind.I32 && kind !== Kind.I64
 test("no call throws because all of its addresses are outside the memory, and each says that it fails", () => {
   const names = Array.from(SHAPES)
-    .filter(([name, { parts }]) => parts.some(isPointer) && !RETIRED.includes(name))
+    .filter(([, { parts }]) => parts.some(isPointer))
     .map(([name]) => name)
     .filter((name) => !NOT_HERE.has(name))
   expect(names.length).toBeGreaterThan(70)

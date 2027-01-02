@@ -213,6 +213,60 @@ test("nobody waits when only they are in the way, because no engine gives one ba
   expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
+/** What takes its time, and works once `hasRoom`. It says how often it was tried. */
+function making(
+  hasRoom: (tries: number) => boolean,
+  error: unknown = new RangeError("Out of memory"),
+) {
+  let tries = 0
+  const make = async (): Promise<{ readonly tries: number }> => {
+    if (!hasRoom(++tries)) throw error
+    return { tries }
+  }
+  return { make, tries: () => tries }
+}
+const always = (): boolean => true
+test("what takes its time is tried again once its own Worker has given up, and then the others do too", async () => {
+  const { mine, other, budget } = scene()
+  const { make } = making(() => mine.asked > 0)
+  expect(await budget.roomToMake(make, always, always)).toEqual({ tries: 2 })
+  // The engine of the page is at its end, and another Worker may be the next that it refuses.
+  for (let i = 0; i < 2; i++) other.kernel.helpStarving()
+  expect([mine.asked, other.asked]).toEqual([1, 1])
+})
+test("what works the first time asks nobody", async () => {
+  const { mine, other, budget } = scene()
+  expect(await budget.roomToMake(making(always).make, always, always)).toEqual({ tries: 1 })
+  other.kernel.helpStarving()
+  expect([mine.asked, other.asked]).toEqual([0, 0])
+})
+test("it waits for the others as often as a call does, and then says what was wrong", async () => {
+  const { mine, other, budget } = scene()
+  const error = new RangeError("Out of memory")
+  const { make, tries } = making(() => false, error)
+  let given = 0
+  other.kernel.onStarving = () => given++
+  const watch = setInterval(() => other.kernel.helpStarving(), 1)
+  const failed = await budget.roomToMake(make, always, always).catch((thrown: unknown) => thrown)
+  clearInterval(watch)
+  expect(failed).toBe(error)
+  expect([tries(), mine.asked]).toEqual([ROOM_TRIES + 2, ROOM_TRIES + 1])
+  expect(given).toBeGreaterThan(1)
+})
+test("it ends at once for another reason, or when nobody wants it after a wait", async () => {
+  const { mine, budget } = scene()
+  const { make, tries } = making(() => false)
+  const ends = (isWanted: () => boolean, mayComeLater = always): Promise<unknown> =>
+    budget.roomToMake(make, isWanted, mayComeLater).catch(String)
+  expect(await ends(always, () => false)).toContain("Out of memory")
+  expect(await ends(() => false)).toContain("Out of memory")
+  expect([tries(), mine.asked]).toEqual([2, 0])
+  // It is asked after each try and again after each wait, so the sixth time is after the second wait.
+  let asked = 0
+  expect(await ends(() => ++asked < 6)).toContain("Out of memory")
+  expect(tries()).toBe(2 + 3)
+})
+
 /** Why a program with threads that begins with so many pages can't get a memory. */
 function shares({ mine, budget, p }: Scene, pages: number): string {
   const images = new SharedImages(mine.kernel, budget, {})
@@ -236,7 +290,15 @@ test("one of them may go in later when a program is in the way", () => {
 })
 
 /** For a Worker that keeps nothing itself. */
-const NO_BUDGET = { count: () => {}, empty: () => undefined, gone: () => {}, memories: 0 }
+const NO_BUDGET = {
+  count: () => {},
+  empty: () => undefined,
+  emptyFor: () => {
+    throw new RangeError("could not allocate memory")
+  },
+  gone: () => {},
+  memories: 0,
+}
 test("the engine collects once what a Worker has let go, however often somebody asks for room", () => {
   let [gone, attempts, hasMemory] = [1, 0, true]
   const others = (): number => gone
@@ -259,6 +321,10 @@ test("the engine collects once what a Worker has let go, however often somebody 
   hasMemory = false
   expect([asked(true), asked(true)]).toEqual([1, 0])
   gone = 1
+  expect(asked(false)).toBe(1)
+  // So does what a tool of this Worker had.
+  expect(asked(false)).toBe(0)
+  slots.leftBehind()
   expect(asked(false)).toBe(1)
 })
 test("the other Workers hear whether the programs have what they may, or an engine had no memory", () => {

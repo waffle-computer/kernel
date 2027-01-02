@@ -320,7 +320,6 @@ const ANYHOW: ReadonlySet<string> = new Set([
   "reboot",
   "kill",
   "kill_group",
-  "kill_job",
   "sigqueue",
   "thread_kill",
   "signal",

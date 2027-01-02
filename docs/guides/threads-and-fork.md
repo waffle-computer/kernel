@@ -51,7 +51,7 @@ argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
 
-A process runs up to 32 threads besides its main thread.
+A process runs up to 128 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread
 gives its place back before `pthread_join` returns. A spawn past the limit
 fails with `EAGAIN` at once. See [thread limits](../host-abi.md#thread-limits).
@@ -146,14 +146,18 @@ functions before `exec`.
 
 ## Start a child in a function
 
-A program with threads can also ask the kernel for a child that begins in a
-function, with [`runtime_proc.fork_call`](../host-abi.md#a-child-that-begins-in-a-function).
-The child gets a copy of the memory. It can call `setsid`, `dup2` or `chdir`
-and then `exec`. The call needs neither the fork object nor the
-continuation transform. It works in a program that Wafflify has never seen.
+In a threaded C program, include `<wasi/waffle_fork_call.h>` and call
+[`__waffle_fork_call(child, argument)`](../wasi-libc.md#start-a-child-in-a-function).
+The parent gets the child's PID. The child runs `child(argument)` in a copy of
+the parent's memory and exits with the function's return value. It can call
+`setsid`, `dup2` or `chdir` and then `exec`. Use `fork()` when both processes
+need to resume at the call site.
 
-The child doesn't return from the caller's function, so it can't take the
-place of `fork` in code that goes on after the call on both sides.
+Languages without Waffle libc can import
+[`runtime_proc.fork_call`](../host-abi.md#a-child-that-begins-in-a-function)
+directly. Neither form needs a fork object or the continuation transform.
+For a page's own program, use Wafflify so the kernel can stop other threads
+in atomic waits while it copies memory.
 
 ## What a fork does to the other threads
 

@@ -104,12 +104,8 @@ export class Neighbourhood {
     } = this
     const lock = new LockKeeper(kernel, kernel.worker)
     lock.take()
-    const wrong = brokenRulesLocked(kernel, {
-      memory: kernel.memory,
-      at: kernel.at,
-      w: files.w,
-      lock,
-    })
+    const tables = { memory: kernel.memory, at: kernel.at, w: files.w, lock }
+    const wrong = brokenRulesLocked(kernel, tables)
     for (const [i, bytes] of patterns.entries())
       if (!Buffer.from(this.root.read(`/neighbour/f${i}`)).equals(bytes))
         wrong.push(`the neighbour's file f${i} has changed`)

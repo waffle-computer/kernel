@@ -44,6 +44,12 @@ const AT_ONCE_BYTES = 256 * 1024
 const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
+/**
+ * A program that begins to wait starts the next one on its own stack, and that one may do the same. Firefox had no stack left after
+ * about 120 of them. When this many lie on each other, the last one starts the others one after the other, and a microtask takes
+ * what is left.
+ */
+export const MOST_ON_TOP = 16
 
 /** How many slices one turn of the event loop has room for. After that a program that begins is turned away. */
 const MOST_SLICES = 4
@@ -93,6 +99,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
+  private isStopped = false
   private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
@@ -101,6 +108,8 @@ export class SuspendHost extends Host {
   private stoppedAt = 0
   /** A program follows one that has just ended. */
   private inSameTurn = false
+  /** How many programs that begin to wait are looking for others at this moment, each on the stack of the one before. */
+  private onTop = 0
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
@@ -117,13 +126,24 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.sleeps(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.beginTime()
       this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
+  }
+  private sleeps(p: Task): Promise<void> {
+    return this.outside(p, (sleeper) => this.wait(sleeper))
+  }
+  /** `work` of a call of `p`, whose program is out of its shared mappings meanwhile. It is left out when `p` is ended before. */
+  private outside(p: Task, work: (p: Task) => Promise<void>): Promise<void> {
+    const entry = p.image?.place.entry
+    if (!entry) return work(p)
+    const sleep = (sleeper: Task): Promise<void> => this.wait(sleeper)
+    const isOver = (sleeper: Task): boolean => this.calls.gone(sleeper)
+    return entry.outside(p, work, { sleep, isOver })
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -134,6 +154,7 @@ export class SuspendHost extends Host {
     this.look()
   }
   stop(): void {
+    this.isStopped = true
     this.listener.close()
     this.turns.close()
     clearTimeout(this.restTimer)
@@ -375,10 +396,21 @@ export class SuspendHost extends Host {
       p.goesOnAt = deadlineOf(p)
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
-      // What this may start and wake would run on the rest of this program's stack.
-      if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
-      this.look()
+      this.lookOnTop()
     })
+  }
+  /** What this may start and wake runs on the rest of the stack of a program that begins to wait. */
+  private lookOnTop(): void {
+    const isNeeded = this.listener.called || this.kernel.queued > 0
+    if (isNeeded) tryStack(FRAMES_AHEAD)
+    if (isNeeded && this.onTop >= MOST_ON_TOP)
+      return queueMicrotask(() => this.holding(() => this.lookInSameTurn()))
+    this.onTop++
+    try {
+      this.look()
+    } finally {
+      this.onTop--
+    }
   }
   /**
    * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
@@ -428,7 +460,6 @@ export class SuspendHost extends Host {
     // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
     if (!p && this.kernel.queued > 0) this.takeNext()
     this.idleSince = performance.now()
-    this.restLater(this.slots.restMs)
     if (this.tidying) return
     this.tidying = true
     setTimeout(() => {
@@ -445,26 +476,36 @@ export class SuspendHost extends Host {
    */
   private takeNext(): void {
     queueMicrotask(() => {
-      if (this.active > 0) return
-      this.inSameTurn = true
-      this.look()
-      this.inSameTurn = false
+      if (this.active === 0) this.lookInSameTurn()
     })
   }
-  /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
+  private lookInSameTurn(): void {
+    this.inSameTurn = true
+    try {
+      this.look()
+    } finally {
+      this.inSameTurn = false
+    }
+  }
+  /**
+   * One timer for all pauses: a script makes thousands of them, and nearly all are short. It is always on its way while a program
+   * runs here, and until the Worker has rested after that and keeps nothing back.
+   */
   private restLater(ms: number): void {
-    if (this.restTimer !== undefined) return
+    if (this.restTimer !== undefined || this.isStopped) return
     this.restTimer = setTimeout(() => {
       this.restTimer = undefined
-      if (this.active > 0) return
+      this.slots.ease()
+      if (this.active > 0) return this.restLater(this.slots.restMs)
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
-      else this.slots.rest()
+      else if (this.slots.rest()) this.restLater(this.slots.restMs)
     }, ms)
   }
   /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
     const isFirst = this.active === 0
+    if (isFirst) this.restLater(this.slots.restMs)
     this.kernel.changes.setActive(this.active + 1)
     if (isFirst) this.kernel.changes.setIdle(false)
     this.active++
@@ -536,7 +577,7 @@ export class SuspendHost extends Host {
     )
       this.begin(image)
   }
-  private begin(image: Image): void {
+  protected begin(image: Image): void {
     this.resumed()
     this.enter(image)
   }
@@ -723,7 +764,7 @@ export class SuspendHost extends Host {
 
   protected dispatcher(image: Image, dispatch: () => number): () => Promise<number> {
     const { seat } = image.place
-    const enter = this.entrance.dispatch(dispatch)
+    const enter = this.entrance.dispatch(image.place.entry?.aroundHandlers(dispatch) ?? dispatch)
     return async () => {
       const { proc } = seat
       proc.handlers++
@@ -827,6 +868,11 @@ export class SuspendHost extends Host {
       this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
     }
+    const arriving = this.arrives(image)
+    if (arriving) {
+      const next = (): Image | undefined => (p.over === undefined ? image : this.left(image, LEAVE))
+      return this.inTurns(image, arriving.then(next))
+    }
     this.startClock(p)
     const done = image.start() as Promise<unknown>
     if (this.hasLeft(p, image)) {
@@ -865,6 +911,12 @@ export class SuspendHost extends Host {
     const { proc } = image.place.seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
+    const departing = this.departs(image, error)
+    if (departing)
+      return this.inTurns(
+        image,
+        departing.then(() => this.left(image, error)),
+      )
     if (error === undefined && this.captured(image)) {
       this.stopClock(proc)
       if (this.lacksCopies(image)) return this.inTurns(image, this.waitForCopies(image))
@@ -919,13 +971,20 @@ export class SuspendHost extends Host {
   }
   /**
    * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
-   * is forked yet, but the program itself needs them to go on as well, so it waits here. Answers what runs next.
+   * is forked yet, but the program itself needs them to go on as well, so it waits here. Meanwhile the engine may have refused a
+   * memory, so it asks for its room once more, while it can still hear that there is none. Answers what runs next.
    */
   private async waitForCopies(image: Image): Promise<Image | undefined> {
     const p = image.place.seat.proc
     this.counters.unforeseen++
     const isWhole = await this.bringCopies(p, image.program)
-    if (isWhole && this.getsCopies(image)) return this.left(image, undefined)
+    const canGoOn = isWhole && this.getsCopies(image)
+    const errno = canGoOn ? await this.repeat(p, () => this.roomToFork(p, image)) : BLOCK
+    if (errno === 0) return this.left(image, undefined)
+    if (errno !== BLOCK) {
+      this.forkFailed(image, p, errno)
+      return image
+    }
     if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
     image.spoiled = true
     return this.left(image, LEAVE)
@@ -957,19 +1016,23 @@ export class SuspendHost extends Host {
     return image
   }
   /**
-   * As `Calls.forkCall`. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the
-   * threads, and it is the one that does.
+   * As `Calls.forkCall`. The child fills its mappings from the files when it begins, and `p` can still stand still then. So what `p` has
+   * stored is in the files before the copy. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until
+   * nobody holds the threads, and it is the one that does.
    */
   async forkCall(p: Task, record: number): Promise<number> {
+    await this.outside(p, () => this.forkOutside(p, record))
+    return this.calls.gone(p) ? GONE : p.forkResult
+  }
+  private async forkOutside(p: Task, record: number): Promise<void> {
     this.stopClock(p)
     const errno = await this.repeat(p, () => this.mayForkCall(p))
-    if (errno === BLOCK) return GONE
+    if (errno === BLOCK) return
     if (errno === 0) await this.beginInCopy(p, record)
     else p.forkResult = errno
     // Also one that is refused may have waited. It may have been stopped meanwhile, or another thread copies their memory now.
     if (!this.mayRun(p)) await this.stand(p)
     this.startClock(p)
-    return this.calls.gone(p) ? GONE : p.forkResult
   }
   private async beginInCopy(p: Task, record: number): Promise<void> {
     const child = await this.copyWhileHeld(p.image!, p, (copy, task) => {
@@ -1015,7 +1078,7 @@ export class SuspendHost extends Host {
     if (image.lenders.length > 0) this.split(image, false)
     return image.lenders.length === 0
   }
-  private split(image: Image, childGoesOn: boolean): void {
+  protected split(image: Image, childGoesOn: boolean): void {
     const lenders = this.free(image)
     const lender = this.nextLender(lenders)
     if (!lender) return

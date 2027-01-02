@@ -1,6 +1,6 @@
 /** Processes that wait for a word in shared memory. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
 const PRIVATE = "waits: private memory at the same address"
 const cases: readonly Case[] = [
@@ -18,6 +18,7 @@ const cases: readonly Case[] = [
     name: "waits: the same word at two addresses",
     script: "waits addresses; echo status $?",
     out: lines("at another address: 1", "woken: 1", "child: status 0", "status 0"),
+    fails: { new: "the C library maps the same part of a file at the same address again" },
   },
   {
     name: "waits: how many are woken",
@@ -91,4 +92,4 @@ const cases: readonly Case[] = [
     out: lines("woken: 1", "child: status 0", "status 0"),
   },
 ]
-export default cases.map((one) => (one.name === PRIVATE ? one : notYet(one)))
+export default cases.map((one) => (one.name === PRIVATE ? one : mapsFiles(one)))

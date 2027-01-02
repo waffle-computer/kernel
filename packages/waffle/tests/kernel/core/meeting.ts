@@ -10,7 +10,6 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { LockErrno, LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { Errno, P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
@@ -44,7 +43,7 @@ const RAN = 1
 const chosen = coreNamed(process.env.LAB_CORE)
 /** The second step of an `open` of a FIFO, as the part beside a program calls it after each wait. */
 interface FinishesOpen {
-  finish_open(caller: number, closesWithExec: number): bigint
+  finish_open(caller: number, closesWithExec: number): number
 }
 
 /** The signals that end a wait at once. */
@@ -234,15 +233,15 @@ class Side {
     if (kernel.deliverable(slot)) throw new Error(`no handler runs in the open of ${this.name}`)
     const { core } = kernel
     if (!core) throw new Error("only Rust opens a FIFO in two steps")
-    const reply = (core.kernel as unknown as FinishesOpen).finish_open(core.caller(slot), 0)
-    const answer = answerOf(reply)
+    const answer = (core.kernel as unknown as FinishesOpen).finish_open(core.caller(slot), 0)
     if (answer === BLOCK) {
-      this.asleep = { seen: valueOf(reply) | 0, before: this.bell }
+      this.asleep = { seen: core.more | 0, before: this.bell }
       return undefined
     }
     if (answer !== 0) throw new Error(`the open that waited ends with ${answer}`)
+    const opened = core.more
     kernel.releaseFiles(slot)
-    this.opened = valueOf(reply)
+    this.opened = opened
     return answer
   }
 }

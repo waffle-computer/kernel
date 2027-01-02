@@ -2,33 +2,39 @@
 import type { PageOwner } from "../core/page-in-rust.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
-import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { isTaken, type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import type { BellOf } from "../tables/process.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
-import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
+import { NeedsReload, OtherBuild, OtherLocks } from "./needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import type { AdapterOptions } from "./types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "../lane/adapters.ts"
 import { reasonOf } from "../worker/script/error.ts"
+import type { GoAhead } from "../worker/start/seen.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
 import type {
   Connection,
-  LookAgain,
   RunnerInit,
-  RunnerLives,
   RunnerLost,
   RunnerSetup,
+  RunnerWord,
   Starting,
 } from "../lane/messages.ts"
+import type { ToWaiting } from "../lane/lane-host.ts"
+import { movedWith } from "../lane/handing.ts"
 import { closePort } from "../lane/ports.ts"
 import { type Process, Processes } from "../lane/processes.ts"
+import { outlive } from "../lane/sent-ports.ts"
 
 /** The page has a port to its program. */
 interface Connected {
   readonly process: Process
   readonly port: MessagePort
+  /** What the port of the program left behind here when it was sent, see `outlive`. */
+  readonly sent: MessagePort
   readonly ended: AbortController
 }
 interface Running {
@@ -39,7 +45,7 @@ interface Running {
   readonly lockName: string
   /** Its lane is not counted any more. */
   readonly uncount: (() => void) | undefined
-  /** Until it has said that it lives, or has ended. */
+  /** Until the page has seen that it lives, or has ended it. */
   readonly settled: Promise<void>
   readonly settle: () => void
   /** It could take a program, and perhaps has. */
@@ -55,7 +61,7 @@ export interface RunnersOptions {
   readonly locks: Locks
   /** The names of their own Web Locks begin with its name. Nobody else has such names. */
   readonly pageLock: KeptLock
-  /** How long each may take before it says that it lives. */
+  /** How long each may take before it says that it is there. */
   readonly startLimit?: StartLimit | undefined
   /** This page can start no Worker any more. */
   readonly onNeedsReload: (error: unknown) => void
@@ -91,7 +97,6 @@ export class Runners {
     const fail = (why: string): void =>
       drop(() => onError(new Error(`the Worker for a program with an adapter: ${why}`)))
     if (this.needsReload) return lose("the page needs a reload first")
-    const { changes } = pageLock
     const { control, window } = init.lane
     let uncount: (() => void) | undefined
     try {
@@ -121,25 +126,22 @@ export class Runners {
         ...init,
         version: TABLES_VERSION,
         lockName,
-        pageLock: pageLock.name,
       }
-      worker.postMessage(setup, [init.port])
-      void this.watch(begun, changes, lose)
+      worker.postMessage(setup, movedWith(init))
+      void this.watch(begun, lose)
     } catch (error) {
       // Without a Worker there is none to end.
       if (!running) uncount?.()
       fail(String(error))
     }
   }
-  /** Hears whether it lives, and then when it doesn't any more. `changes`: so many the page's lock had before it was started. */
-  private async watch(
-    running: Running,
-    changes: number,
-    lose: (why: string) => void,
-  ): Promise<void> {
+  /** Hears whether it lives, and then when it doesn't any more. */
+  private async watch(running: Running, lose: (why: string) => void): Promise<void> {
     try {
-      await this.hearFirst(running, changes)
+      await this.meet(running)
     } catch (error) {
+      // `stop` ends this one with the others.
+      if (this.options.ended.aborted) return
       if (error instanceof NeedsReload) this.needReload(error)
       else this.silent++
       return lose((error as Error).message)
@@ -153,32 +155,35 @@ export class Runners {
     )
   }
   /**
-   * Until it lives or is ended from here. The browser may end a Worker without a word before it has its lock, and one that is only
-   * slow must not begin later. The page can lose its own lock for a moment, and then the Worker has to look again.
+   * Until the page sees that it lives, or has ended it. The browser may end a Worker without a word, and one that is only slow must not
+   * begin later.
    */
-  private async hearFirst(running: Running, changesBefore: number): Promise<void> {
-    const { worker, settled, settle } = running
-    const { pageLock, startLimit } = this.options
-    let changes = changesBefore
+  private async meet(running: Running): Promise<void> {
+    const { worker, lockName, settled, settle } = running
     for (;;) {
       const word = Promise.race([wordOf(worker), settled])
+      const { startLimit } = this.options
       const said = await within(word, "it", { ...startLimit, failures: this.silent })
       if (!said) return
-      this.silent = 0
-      if ("lives" in said) {
-        running.hasLived = true
-        return settle()
-      }
       if ("otherBuild" in said) throw new OtherBuild("the Worker for one program")
-      await excuse(pageLock, changes)
-      changes = pageLock.changes
-      worker.postMessage({ again: true } satisfies LookAgain)
+      if ("otherLocks" in said) throw new OtherLocks()
+      const goAhead = await Promise.race([isTaken(this.options.locks, lockName), settled])
+      if (goAhead === undefined) return
+      worker.postMessage({ goAhead } satisfies GoAhead)
+      if (!goAhead) continue
+      this.silent = 0
+      running.hasLived = true
+      return settle()
     }
   }
   /** Its Workers have other Web Locks, so the page could not tell whether they live, or other tables. */
   private needReload(error: NeedsReload): void {
     if (!this.needsReload) this.options.onNeedsReload(error)
     this.needsReload = true
+  }
+  /** What it waits for. One that is gone needs nothing more, and the Worker that answers hears of that. */
+  give(number: number, given: ToWaiting): void {
+    this.running.get(number)?.worker.postMessage(given)
   }
   /** Gives the program of this one a port. It may be over by then, or `connect` ends it. */
   async connect(
@@ -190,7 +195,7 @@ export class Runners {
     const process = processes.of(pid)
     const parent = processes.of(parentPid).name
     // With `exec` a process has one program after the other, and the page never sees two at once.
-    await process.ending
+    if (!(await this.hasEnded(process))) return
     // Whoever gets something shared over the port has to be known to the page by its lock before that.
     await running?.settled
     if (!running || this.running.get(runner) !== running) return
@@ -198,7 +203,7 @@ export class Runners {
     const ended = new AbortController()
     // The page's end never moves: Firefox loses messages of a port that came from elsewhere.
     const { port1: port, port2 } = new MessageChannelConstructor()
-    running.connected = { process, port, ended }
+    running.connected = { process, port, sent: port2, ended }
     const kill = (): void => {
       closePort(port)
       this.kill(process)
@@ -213,6 +218,17 @@ export class Runners {
       answer = { failed: textOf(error) }
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
+  }
+  /** False when the whole system ends first. The browser may never say that the Worker of the program before is gone. */
+  private async hasEnded({ ending }: Process): Promise<boolean> {
+    const { ended } = this.options
+    try {
+      if (ending) await unlessAborted(ending, ended)
+      return !ended.aborted
+    } catch (error) {
+      if (ended.aborted) return false
+      throw error
+    }
   }
   /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */
   private kill(process: Process): void {
@@ -244,8 +260,11 @@ export class Runners {
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
   private finish({ connected, lockName }: Running): void {
     if (!connected) return
-    const { process, ended } = connected
-    process.ending = whenReleased(this.options.locks, lockName).then(() => ended.abort())
+    const { process, sent, ended } = connected
+    process.ending = whenReleased(this.options.locks, lockName).then(() => {
+      outlive(sent)
+      ended.abort()
+    })
   }
   /** Now and then, see `Processes`. */
   look(): void {
@@ -264,10 +283,10 @@ export class Runners {
     for (const number of Array.from(this.running.keys())) this.end(number)
   }
 }
-/** The next message. Until a Worker has said that it lives, all are its own. After that its program can send others, and nobody listens. */
-function wordOf(worker: Worker): Promise<RunnerLives> {
+/** The next message. Until the page has let a Worker go ahead, all are its own. After that its program can send others, and nobody listens. */
+function wordOf(worker: Worker): Promise<RunnerWord> {
   return new Promise((resolve) => {
-    worker.onmessage = ({ data }: MessageEvent<RunnerLives>) => {
+    worker.onmessage = ({ data }: MessageEvent<RunnerWord>) => {
       worker.onmessage = null
       resolve(data)
     }

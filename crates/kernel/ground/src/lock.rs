@@ -22,6 +22,18 @@ use core::mem::ManuallyDrop;
 
 const SPINS: u32 = 200;
 
+// What closes files is in the module around this crate, and every way in which Rust gives the lock back is here. TypeScript leaves
+// a lock that a call in Rust has kept to [`abandon`], see `take` in `table-owner.ts`.
+//
+// SAFETY: each module that is made of this crate has both, with exactly this signature, or it does not link. They take the proof
+// that the lock is taken, and only `Held` makes one.
+unsafe extern "Rust" {
+    /// Closes the files that messages have lost, and finds sockets that only messages have.
+    safe fn finish_dropped(me: Locked<'_>);
+    /// A change of `gone` was cut off behind a savepoint. Finishes what it was closing. `gone` is this Worker, or has stopped.
+    safe fn finish_interrupted(me: Locked<'_>, gone: Owner);
+}
+
 /// Proof that this Worker does not have the lock. Whoever takes it borrows this until it is given back. So in between nobody takes
 /// it once more, which would wait for itself, and nobody calls JavaScript, which would run while all others wait.
 pub struct Outside(());
@@ -125,10 +137,12 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     held.savepoint();
     count_recovered(held.changes(), settled);
     note_terminals(held.changes());
-    // Somebody else may get the lock before it is buried, and must not give it a program.
+    // Somebody else may get the lock before it is buried, and must not give it a program. What follows may already look for a Worker.
     if let Lives::In(gone) = Lives::from(gone) {
         held.changes().set(gone.row().state(), WorkerState::Dead);
     }
+    held.savepoint();
+    finish_interrupted(held.changes(), gone);
     held.finish();
     Some(settled)
 }
@@ -169,14 +183,17 @@ pub fn abandon(_: &mut Outside, worker: Owner, go_on: impl FnOnce(Locked<'_>)) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
-        // `unlock` gives it back.
-        let held = ManuallyDrop::new(Held { worker });
+        let held = Held { worker };
         note_terminals(held.changes());
-        go_on(held.changes());
-        held.savepoint();
         // The change may have been over, and only the disk not told yet.
         tell_disk();
-        unlock();
+        // This may run out of stack too. Then the lock stays with this Worker. Its next call finds that, and TypeScript comes here
+        // once more before it repeats the call.
+        finish_interrupted(held.changes(), worker);
+        // Closing files can end a process as well, so this comes behind it.
+        go_on(held.changes());
+        held.savepoint();
+        return held.finish();
     }
     wake_marked(worker);
 }
@@ -271,6 +288,10 @@ impl Held {
     }
     #[inline(always)]
     pub(crate) fn release(self) {
+        // Also after an undo, because an earlier savepoint of the same call may have left some.
+        if !Network::first_dropped().is(None) || Network::search_due().get() {
+            finish_dropped(self.changes());
+        }
         let worker = ManuallyDrop::new(self).worker;
         unlock();
         wake_marked(worker);
@@ -432,16 +453,22 @@ impl<'held> Locked<'held> {
         let area = self.worker.area();
         let word = area.wakes_beside();
         word.put(word.get() | who);
-        area.has_wakes().put(true);
+        walk_to(self.worker, 1);
     }
 }
 /// Notes that this one is to be woken.
 #[inline(always)]
 fn mark(own: Owner, slot: Slot) {
-    let area = own.area();
-    let word = area.wakes().at(slot.index() / u32::BITS);
+    let part = slot.index() / u32::BITS;
+    let word = own.area().wakes().at(part);
     word.put(word.get() | bit_of(slot));
-    area.has_wakes().put(true);
+    walk_to(own, part + 1);
+}
+/// Whoever gives the lock back looks at so many words of marks at least, and at all else that is to be done then.
+#[inline(always)]
+fn walk_to(own: Owner, words: u32) {
+    let end = own.area().wakes_end();
+    end.put(end.get().max(words));
 }
 #[inline(never)]
 fn set_plain<T: Bits>(locked: Locked, word: &Word<T>, value: T) {
@@ -467,7 +494,7 @@ mod beside {
 /// The lock is free, and whoever a change was going to wake is woken.
 #[inline(always)]
 fn wake_marked(worker: Owner) {
-    if worker.area().has_wakes().get() {
+    if !worker.area().wakes_end().is(0) {
         wake_all(worker);
     }
 }
@@ -480,13 +507,14 @@ fn wake_marked(worker: Owner) {
 #[inline(never)]
 fn wake_all(worker: Owner) {
     let area = worker.area();
+    let end = area.wakes_end().get();
     let before = Slot::at(area.first_woken().get());
     let mut part = before.index() / u32::BITS;
     let mut open = !(bit_of(before) | (bit_of(before) - 1));
     let mut first = None;
     let mut woken = 0;
     // The part where it begins comes once more at the end, with its other processes.
-    for _ in 0..=mask_words() {
+    for _ in 0..=end {
         let word = area.wakes().at(part);
         while word.get() & open != 0 {
             let bit = (word.get() & open).trailing_zeros();
@@ -497,7 +525,7 @@ fn wake_all(worker: Owner) {
             woken += 1;
         }
         open = u32::MAX;
-        part = if part + 1 < mask_words() { part + 1 } else { 0 };
+        part = if part + 1 < end { part + 1 } else { 0 };
     }
     // One alone takes nobody's turn.
     if let Some(slot) = first
@@ -511,7 +539,7 @@ fn wake_all(worker: Owner) {
     if !area.closed().is(None) {
         tell_closed(worker);
     }
-    area.has_wakes().put(false);
+    area.wakes_end().put(0);
 }
 /// Nobody has this file in a folder of the computer any more, but the host has a descriptor of it. It hears so once the lock is given
 /// back, because it may take long to close a file. Until then the row is not free.
@@ -525,7 +553,7 @@ pub fn tell_later(me: Locked, file: FileId) {
     me.set(row.next_closed(), area.closed().get());
     me.set(row.in_folder(), InFolder::told_by(me.worker()));
     me.set(area.closed(), Some(file));
-    area.has_wakes().put(true);
+    walk_to(me.worker(), 1);
 }
 /// Each row is free after the host has heard of it, and somebody else may have it at once. When JavaScript is cut short here, as by a
 /// full stack, that file is still the first of them, and the host hears of it once more.
@@ -641,6 +669,12 @@ fn life(worker: Owner) -> i32 {
 #[inline(always)]
 fn life_of(worker: Owner) -> &'static Word<i32> {
     head().retired().at(worker.word() as u32)
+}
+/// A stopped Worker leaves outstanding part ownership to burial, which
+/// invalidates the copies before waking the next holder.
+#[inline(always)]
+pub fn is_retired(worker: Owner) -> bool {
+    life_of(worker).load() & store::IS_RETIRED != 0
 }
 /// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
 /// So who has looked at the lock and swaps later doesn't take it from that one by mistake.

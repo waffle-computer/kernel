@@ -31,6 +31,9 @@ pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
 const _: () = assert!(STAGE_BYTES.is_power_of_two());
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
+// Each of the two masks for the search has a bit for every socket.
+const _: () =
+    assert!(area::SOCKET_MASK_WORDS * u32::BITS == crate::abi::layout::feature::MAX_SOCKETS as u32);
 
 row! {
     Area at area, area::BYTES, aligned 8 {
@@ -42,6 +45,8 @@ row! {
         pair: [Own<u64>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
+        /// What JavaScript reads after a call with two answers, see `keep_more` in the core.
+        more: Own<u32> = MORE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
         /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
@@ -106,27 +111,36 @@ row! {
         /// Where the paths of the call have come into a folder of the computer.
         left: [Left; area::LEFT_ROOM as usize] = LEFT;
         outside: OutsideFacts = OUTSIDE;
-        /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
+        /// A bit for each process that has to be woken once the lock is given back.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
         wakes_beside: Own<u32> = WAKES_BESIDE;
         wakes_watchers: [Own<u32>; InotifyId::WORDS] = WAKES_WATCHERS;
-        has_wakes: Own<bool> = ANY_WAKES;
+        /// No word of `wakes` from this one on has a bit. It is 0 only when there is nothing at all to do then.
+        wakes_end: Own<u32> = WAKES_END;
         /// Hints: under which name a directory was found the last time.
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;
+        /// Sockets that a search for lost ones has seen, and those whose queues it still has to look at, a bit each.
+        reached: [Own<u32>; area::SOCKET_MASK_WORDS as usize] = REACHED;
+        pending: [Own<u32>; area::SOCKET_MASK_WORDS as usize] = PENDING;
     }
 }
 impl Owner {
     /// What this instance of the module has to itself. An instance is made for one owner, and nobody else calls it.
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: whoever makes the instance has put a whole area there.
-        unsafe { row_at(at::area(), 0) }
+        Area::own()
     }
 }
 impl Area {
+    /// The one of this instance.
+    #[inline(always)]
+    pub fn own() -> &'static Area {
+        // SAFETY: whoever makes the instance has put a whole area there.
+        unsafe { row_at(at::area(), 0) }
+    }
     /// Where bytes wait on their way between a program and the tables. The part beside the program names a place on it by its
     /// distance from the start. It never learns an address.
     #[inline(always)]

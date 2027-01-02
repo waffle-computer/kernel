@@ -1,8 +1,8 @@
 # Build C programs with Waffle libc
 
-Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632)
-with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
+Use the sysroot that matches your runtime and target. The installer downloads the Waffle libc that
+your runtime pins, for WASI SDK 35.0. The [version matrix](reference/compatibility.md#version-matrix)
+shows which libc belongs to which runtime.
 
 | Target or link choice                   | What it enables                                                                                                                                                                                                                           |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -12,13 +12,13 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 | `waffle-main-envp.o`                    | Add at the final command link only for a three-argument `main(argc, argv, envp)`                                                                                                                                                          |
 | `waffle-locks.o`                        | Advisory byte-range locks                                                                                                                                                                                                                 |
 | `waffle-sockets.o`                      | TCP, loopback UDP and [Unix byte streams](unix-sockets.md)                                                                                                                                                                                |
-| `libwasi-emulated-mman.a`               | Private mappings. See [file sharing limits](vfs.md#shared-memory-files)                                                                                                                                                           |
+| `libwasi-emulated-mman.a`               | `mmap` for private memory and for [files that programs share](guides/shared-memory-files.md)                                                                                                                                                         |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.
 
-The socket library handles bytes. Passing file descriptors in socket
-messages is unavailable. A send with descriptors fails with `ENOTSUP`.
+Over a Unix stream `sendmsg` and `recvmsg` carry bytes and
+[open files](unix-sockets.md#open-files-in-messages).
 
 ## Inherited descriptors
 
@@ -38,7 +38,7 @@ Unchanged wasi-libc resolves every path itself, against the root it finds among 
 
 ## Choose a fork profile
 
-Choose continuation fork for single-threaded programs and pthreads.
+Use continuation fork to call `fork()` in single-threaded programs and programs with pthreads.
 With `@waffle-os/runtime/tooling`, pass `forkProfile: "continuation"` to
 `wasiBuildConfiguration`, `verifyWasiGuest` and `stageProgram`. Verify the linked module
 before preparation and supply a Wafflify preparation step when staging. Use the same
@@ -63,7 +63,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/03983f4f5029a320ddd7d8fb89cf951e2ce93cdc#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -82,6 +82,25 @@ declare these calls, so a program that defines its own static versions must remo
   `pthread_atfork` runs prepare handlers newest first, then parent or child
   handlers oldest first. For a threaded command, use the threads sysroot
   with `-pthread` and follow the [child restrictions](host-abi.md#continuation-fork).
+
+### Start a child in a function
+
+On `wasm32-wasip1-threads`, include `<wasi/waffle_fork_call.h>` and call
+`__waffle_fork_call(child, argument)` to [start a child](host-abi.md#a-child-that-begins-in-a-function)
+without selecting a fork profile or linking a fork object. Only the parent returns from the call.
+It gets the child's PID, or -1 with `errno` set on failure.
+
+The child runs `int child(void *argument)` in a copy of the parent's memory and exits with the
+function's return value. Only the calling thread survives in the copy, with its thread-local data.
+The same `pthread_atfork` handlers run as for `fork()`. In a signal handler the call fails with
+`ENOSYS`. If another thread holds the list of open streams or the `syslog` lock, changes or syncs a
+shared mapping, or is in `mremap`, libc retries up to 1,000 times, a millisecond apart, before
+returning `EAGAIN`. Other waits have no time limit.
+
+The call needs no continuation transform. For a page's own program with other threads, still
+prepare the program with Wafflify so the kernel can stop those threads for the copy. Otherwise
+a thread in an atomic wait for a lock the caller holds can keep the call waiting forever.
+
 ## Process calls
 
 For a bare executable name, `posix_spawnp` searches the caller's `PATH`, even when `envp`
@@ -96,7 +115,14 @@ selects that directory. The kernel applies file actions once before resolving a 
 A slash in the name bypasses search. If the kernel denies access to a candidate and the
 remaining candidates are missing, the call returns `EACCES`.
 
-`execvp` searches the caller's `PATH` in libc and calls `execve` for each candidate.
+`execvp`, `execvpe` and `execlp` search the caller's `PATH` in libc and call `execve` for each candidate.
+A file that the kernel refuses with `ENOEXEC`, such as a script without a `#!` line, starts with `/bin/sh`,
+as with glibc. The shell's arguments are listed on the stack: about 15,000 fit into the default 64 KiB, and
+a longer list fails with `E2BIG`. `execv`, `execve`, `posix_spawn` and `posix_spawnp` return `ENOEXEC`.
+
+`sysconf(_SC_ARG_MAX)` is [what the kernel takes](host-abi.md#start-records) for the arguments and the
+environment of a new program, 2 MiB. `<limits.h>` has no `ARG_MAX`, as with glibc, and `<sys/param.h>` has
+no `NCARGS`.
 
 `getpid` and `getppid` report the process and parent IDs. Use
 [process groups](host-abi.md#process-groups-and-sessions) to manage a
@@ -107,6 +133,8 @@ Inspect the status with `WIFEXITED` before `WEXITSTATUS`, or `WIFSIGNALED`
 before `WTERMSIG`. With `WNOHANG`, `waitpid` returns 0 if a matching child
 exists but has no report. `waitid` clears `si_pid` in that case.
 Use `WNOWAIT` with `waitid` to inspect the status without consuming it.
+`waitpid`, `wait3` and `wait4` take `__WALL`, which changes nothing here. `__WNOTHREAD` works only without
+threads, and `__WCLONE` fails with `EINVAL`.
 
 GNU and BSD builds also expose `wait3` and `wait4`. They include the child's
 CPU time and that of descendants it reaped. A failed `posix_spawn` leaves no
@@ -138,6 +166,16 @@ before depending on an interface declared in the sysroot.
 Use `O_CLOEXEC` to set close-on-exec during the open.
 `waffle-process.o` supplies the open hook. The public C value stays `0x20000000`. The hook sets the `0x40` flag in `runtime_fs.path_open_mode`, including for read-only opens. The runtime installs the descriptor and its flag together, so a sibling that spawns sees either no descriptor or a marked one.
 
+### Wait for many descriptors
+
+`poll`, `ppoll`, `select` and `pselect` keep lists of up to eight entries on the stack. They
+allocate longer lists on the heap and return `ENOMEM` if allocation fails. A signal handler
+that leaves the wait with `siglongjmp` or exits the thread can leak that allocation.
+
+With `waffle-process.o`, more than 1,024 entries fail with `EINVAL`. The kernel also limits
+a wait to 1,024 subscriptions. Each direction and the timeout count separately, so 512
+descriptors watched for both reading and writing fit only without a timeout.
+
 ## Signals
 
 On wasm32, `SIG_DFL`, `SIG_IGN` and `SIG_ERR` have the handler values 0, 0xfffffffe and
@@ -149,7 +187,7 @@ for threads. The headers also declare real-time signals and `sigqueue`.
 **`sigqueue` is unavailable.** Its wrapper returns `-1` with `errno` set to
 `ENOSYS`, even for a standard signal such as `SIGINT`. A program can install a handler for a
 real-time signal, but nothing can send one: `kill` and `pthread_kill` fail with `EINVAL`, and
-`raise` with `ENOSYS` on the main thread and `EINVAL` on others.
+`raise` with `ENOSYS` on the main thread and `EINVAL` on others. `raise(0)` sends nothing and returns 0.
 
 Include `<signal.h>` for the signal calls and `<unistd.h>` for `pause`.
 You do not need `_WASI_EMULATED_SIGNAL`. The `sigset_t` type uses musl's
@@ -237,11 +275,40 @@ delivery point. In a threaded program, `fork` in a handler fails with
   `waffle-process.o`. `_SC_CHILD_MAX` reads the soft limit of `RLIMIT_NPROC`, and `_SC_PHYS_PAGES` and
   `_SC_AVPHYS_PAGES` read `sysinfo`. Without the object these are -1. `_SC_THREAD_KEYS_MAX` is 128.
   `_SC_RTSIG_MAX`, `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1.
+- With `waffle-locks.o`, `lockf` sets the same record locks as `fcntl`, from the current position. Without it
+  both fail with `ENOTSUP`.
+- `struct dirent` has `char d_name[256]`, so a record of `readdir` can be copied as a whole struct.
+  A record of `scandir` is only as long as its name. Copy `d_name` from it as a string.
+- `__wasilibc_nocwd_openat_nomode` of `<wasi/libc-nocwd.h>` creates a file with mode 0666 less the umask, as
+  `fopen` does.
+- `pathconf` and `fpathconf` answer with constants and don't look at the file. There is no largest transfer
+  size, and `_PC_LINK_MAX` is 127, as glibc says for a tmpfs.
+- Threads share a heap. A thread waiting for the default allocator's lock tries briefly, then
+  sleeps until another thread releases the lock.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.
 - `getpriority(PRIO_PROCESS, 0)` returns the caller's fixed nice value of zero.
   With `waffle-process.o` the caller can also pass its own PID or thread ID.
   `setpriority` accepts zero for the caller. A negative nice value fails with `EACCES`
   and a positive one with `EPERM`. Both calls reject `PRIO_PGRP` and `PRIO_USER` with `ENOTSUP`.
+
+## Options, names, letters and times
+
+- When the target encoding lacks a character, `iconv` returns `(size_t)-1` with `EILSEQ`.
+  The output holds the converted prefix and the input pointer still points at the missing
+  character. A full output buffer takes precedence and gives `E2BIG`.
+- Use `CP932` (also `Windows-31J` or `MS932`) for Japanese Windows file names. It includes the
+  NEC and IBM characters such as `①`, `㈱` and `髙`, and the private range U+E000 to U+E757.
+  Both `CP932` and `SHIFT_JIS` decode bytes 81 5F as the fullwidth backslash `＼`.
+- `getopt`, `getopt_long` and `getopt_long_only` move options ahead of operands, as with glibc. They stop at
+  the first operand when `POSIXLY_CORRECT` is set or the option string starts with `+`.
+- `program_invocation_name`, `program_invocation_short_name` and `__progname` are set before the program's
+  constructors run. Without arguments they are empty strings. The functions of `<err.h>` print that name.
+- `strftime` and `wcsftime` read a format as glibc does, with `%k`, `%l`, `%P`, the flags `-`, `_`, `0`, `^`
+  and `#`, and a width for every letter.
+- `towupper(L'ß')` is `ß`, as with glibc, because `ẞ` is a byte longer in UTF-8. `fnmatch` with `FNM_CASEFOLD` and
+  `regcomp` with `REG_ICASE` match the two with each other.
+- A rule in `TZ` can change the clock at any hour from -167 to 167, as in `IST-2IDT,M3.4.4/26,M10.5.0`. Zone
+  files of version 1 to 4 are read, without their leap seconds.
 
 ## Build and link
 
@@ -291,6 +358,17 @@ Local receipts identify each tree.
 A `main(int argc, char *argv[])` defined in a static archive is linked, as on Linux. A long double
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
+
+`fopen`, `fdopen`, `stdin` and `stdout` have buffers of 4,096 bytes, as on Linux. `BUFSIZ` is still 1,024.
+A full buffer goes out by itself, so several programs can write to one pipe without cutting each other's
+pieces. Only a single call that brings more than a buffer writes more at once. `stdout` is line buffered on
+a terminal and fully buffered elsewhere, from its first line on.
+
+`fflush` moves a file back to where the program stopped reading. On a pipe, a socket or a terminal it
+returns 0 and keeps the input that was read ahead. `fclose` and `freopen` drop it.
+If you call `ungetc` before reading the first byte of a file, `fflush` fails with `EINVAL`
+and discards the pushed byte. The next `getc` reads the first byte of the file. On a pipe,
+the pushed byte stays in the stream.
 
 Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
 as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole

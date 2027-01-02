@@ -12,10 +12,14 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION, BUILD_SECTION } from "../kernel/abi/module-shape.ts"
 import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../kernel/shared-memory/exchange/contract.ts"
 import { cargoHint } from "../tooling/built-wasm.ts"
 import {
   type Allowed,
+  besideKernel,
   finishModule,
+  forJavaScript,
+  mustSuitJavaScript,
   withMemoryPlace,
   withNet,
   withSection,
@@ -138,7 +142,7 @@ export function watchLanes(
   out: string,
 ): ReturnType<typeof pause> {
   const named = `${out}-named.wasm`
-  writeFileSync(named, compile(repository, "bridge", FOR_LANES))
+  writeFileSync(named, besideKernel(compile(repository, "bridge", FOR_LANES)))
   return pause(tool, named, out, PAUSED.loads)
 }
 /** The numbers that both languages share come from TypeScript. */
@@ -154,14 +158,19 @@ function bridgeOf(
   target?: string,
 ): Uint8Array {
   const compiled = compile(repository, "bridge", features, target)
-  return withMemoryPlace(withNet(finishModule(BRIDGE_SECTION, compiled, allowed)))
+  const bridge = withNet(besideKernel(finishModule(BRIDGE_SECTION, compiled, allowed)))
+  mustSuitJavaScript(BRIDGE_SECTION, bridge)
+  return withMemoryPlace(bridge)
 }
 /** The page takes a module only with the `KERNEL_BUILD` that it knows. */
 const ofBuild = (module: Uint8Array, build: string): Uint8Array =>
   withSection(module, BUILD_SECTION, new TextEncoder().encode(build))
 /** What is in `CORE_FILE`: the core, and the small module beside programs. */
 export function coreForPage(repository: string, build: string, target?: string): Uint8Array {
-  const core = finishModule(CORE_FILE, compile(repository, "core", [], target), KERNEL)
+  const core = forJavaScript(
+    finishModule(CORE_FILE, compile(repository, "core", [], target), KERNEL),
+  )
+  mustSuitJavaScript(CORE_FILE, core)
   const bridge = bridgeOf(repository, [], BRIDGE, target)
   return ofBuild(withSection(core, BRIDGE_SECTION, bridge), build)
 }
@@ -170,8 +179,23 @@ export function buildForPage(repository: string, out: string, build: string): vo
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, CORE_FILE), coreForPage(repository, build))
   // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
-  const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
+  const lanes = besideKernel(
+    finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES),
+  )
+  mustSuitJavaScript(LANES_FILE, lanes)
   writeFileSync(join(out, LANES_FILE), ofBuild(lanes, build))
+  // The native generator emits the entire file on stdout. Running beside the crates would target Wasm.
+  const manifest = join(CRATES, "exchange/Cargo.toml")
+  const exchange = execFileSync(
+    "cargo",
+    ["run", "--locked", "--release", "--manifest-path", manifest],
+    {
+      cwd: repository,
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  )
+  mustSuitJavaScript(EXCHANGE_FILE, exchange)
+  writeFileSync(join(out, EXCHANGE_FILE), ofBuild(exchange, build))
 }
 /** Brings the package's own modules up to date, as the tests do before they start, and answers which build those are. */
 function buildInPackage(root: string): string {
@@ -196,7 +220,7 @@ function buildKernel(root: string, out: string): void {
   const plain = join(out, "plain")
   buildForPage(repository, plain, build)
   // Never in a page: a second module on the same tables.
-  const checks = finishModule(CHECKS_FILE, compile(repository, "checks", []), KERNEL)
+  const checks = forJavaScript(finishModule(CHECKS_FILE, compile(repository, "checks", []), KERNEL))
   writeFileSync(join(plain, CHECKS_FILE), checks)
   const tool = buildPauses(repository)
   /** With names, so that a pause can say where it is. */
@@ -210,12 +234,13 @@ function buildKernel(root: string, out: string): void {
   for (const [name, options] of Object.entries(PAUSED)) {
     const folder = join(out, name)
     mkdirSync(folder, { recursive: true })
-    pause(tool, core, join(folder, "kernel"), options)
-    pause(tool, second, join(folder, "checks"), options)
-    const paused = join(folder, CORE_FILE)
-    const whole = withSection(readFileSync(paused), BRIDGE_SECTION, bridge)
-    writeFileSync(paused, ofBuild(whole, build))
-    copyFileSync(join(plain, LANES_FILE), join(folder, LANES_FILE))
+    const [kernel] = pause(tool, core, join(folder, "kernel"), options)
+    const [checked] = pause(tool, second, join(folder, "checks"), options)
+    writeFileSync(checked, forJavaScript(readFileSync(checked)))
+    const whole = withSection(forJavaScript(readFileSync(kernel)), BRIDGE_SECTION, bridge)
+    writeFileSync(join(folder, CORE_FILE), ofBuild(whole, build))
+    for (const file of [LANES_FILE, EXCHANGE_FILE])
+      copyFileSync(join(plain, file), join(folder, file))
   }
 }
 

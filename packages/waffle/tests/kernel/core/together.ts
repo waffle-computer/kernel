@@ -55,7 +55,14 @@ import {
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import type { Lifecycle } from "../../../kernel/worker/task/spawn.ts"
-import { copyOf, differences, nextDifference, type Tables, tablesOf } from "../compared-tables.ts"
+import {
+  clearReservedMarks,
+  copyOf,
+  differences,
+  nextDifference,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
 import {
   AT_CWD,
   broken,
@@ -605,6 +612,7 @@ export class Side {
   comparable(): Tables {
     const tables = copyOf(this.tables)
     tables.kernel.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
+    clearReservedMarks(tables)
     this.neighbour?.clear(tables)
     return tables
   }
@@ -1323,7 +1331,7 @@ function outcomeOf(side: Side, slot: number, answer: Answer): string {
   const state = stateOf(side, slot)
   return state === "waits" ? state : String(answer ?? state)
 }
-interface Builds {
+export interface Builds {
   readonly core: Core
   readonly bytesOf: BytesOf
 }

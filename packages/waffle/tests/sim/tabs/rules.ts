@@ -79,6 +79,8 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
 
 export class Rules {
   private readonly reached = new Set<Witness | Excuse>()
+  /** Which tab has been excused from what. */
+  private readonly excused = new Set<string>()
   /** For how long, in ms of its own time, something has been wrong with a tab. */
   private readonly wrong = new Map<string, number>()
 
@@ -113,13 +115,15 @@ export class Rules {
       ([says, isTrue]) => says.test(message) && isTrue(tab, hasRival),
     )
     if (!isTold && tab.isRefusedByChance && LOST.test(message))
-      return this.reach(Excuse.BROKEN_FILES)
+      return this.excuse(Excuse.BROKEN_FILES, tab)
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
-    if (tab.isRefusedByChance && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
+    if (tab.isRefusedByChance && RESTART.test(error.message))
+      return this.excuse(Excuse.BROKEN_FILES, tab)
+    if (tab.isRefusedUnawares(error.message)) return this.excuse(Excuse.REFUSED_START, tab)
     const isTold =
       ((tab.hasClearBegun || tab.hasLostFiles) && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -144,7 +148,7 @@ export class Rules {
   deletes(tab: Tab, isInTime: boolean): void {
     this.check(Rule.SAVES_ALL, isInTime, LATE_QUESTION, tab)
     if (!isInTime) return
-    this.reach(Excuse.DELETED_FILES)
+    this.excuse(Excuse.DELETED_FILES, tab)
     for (const other of this.site.tabs) other.losesFiles(this.site.locks)
   }
   /** Nobody else would hear that something was not saved. */
@@ -248,8 +252,8 @@ export class Rules {
     const isMissed = hasTaken && this.isWaitedFor(tab)
     const kept = "a stopped page keeps the volume that it took from its own disk Worker"
     this.within(Rule.STOPS_WITHOUT, tab, isMissed, TAKEN_BACK_MS, kept)
-    if (givesUp && tab.hasVolume && tab.stoppedAfterSave) return this.reach(Excuse.JUST_SAVED)
-    if (hasTaken) return this.reach(Excuse.STOPPED_TAKING)
+    if (givesUp && tab.hasVolume && tab.stoppedAfterSave) return this.excuse(Excuse.JUST_SAVED, tab)
+    if (hasTaken) return this.excuse(Excuse.STOPPED_TAKING, tab)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   /** Its own disk Worker is gone, and one of another tab is in line. */
@@ -283,7 +287,8 @@ export class Rules {
       !isSeen ||
       (tab.leads && tab.isReady && tab.holder !== undefined) ||
       this.leaderOf(tab) !== undefined
-    if (isSeen && this.isHeldForLong(tab)) return isSettled ? undefined : this.reach(Excuse.HELD_UP)
+    if (isSeen && this.isHeldForLong(tab))
+      return isSettled ? undefined : this.excuse(Excuse.HELD_UP, tab)
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */
@@ -330,6 +335,17 @@ export class Rules {
     this.within(Rule.SEES_PUBLISHED, tab, isBlind, LAG_MS, blind)
   }
 
+  get hasRefusedStart(): boolean {
+    return this.reached.has(Excuse.REFUSED_START)
+  }
+  /** The trace says which tab it was, so a test can tell what has earned that. */
+  private excuse(excuse: Excuse, tab: Tab): void {
+    this.reach(excuse)
+    const key = `${excuse} ${tab.name}`
+    if (this.excused.has(key)) return
+    this.excused.add(key)
+    this.world.note({ excused: tab.name, excuse })
+  }
   private reach(state: Witness | Excuse): void {
     if (this.reached.has(state)) return
     this.reached.add(state)
