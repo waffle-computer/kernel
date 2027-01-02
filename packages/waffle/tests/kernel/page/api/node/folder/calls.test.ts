@@ -34,7 +34,8 @@ import { Unfinished } from "../../../../../../kernel/worker/task/unfinished.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
-import { Tree } from "./tree.ts"
+import { TIME_NOW } from "../../../../../../store/time.ts"
+import { lookedAt, Tree } from "./tree.ts"
 
 await chooseForFile(afterAll)
 const TEXT = "0123456789"
@@ -73,6 +74,7 @@ beforeEach(() => {
   mountIn([world], tree, {
     read: (...given) => (own.read ?? computer.read)(...given),
     look: (...given) => (own.look ?? computer.look)(...given),
+    setTimes: (...given) => (own.setTimes ?? computer.setTimes)(...given),
     create: (...given) => (own.create ?? computer.create)(...given),
     textOf: (...given) => (own.textOf ?? computer.textOf)(...given),
   })
@@ -185,6 +187,33 @@ test("a file says how much of it is left to read, and is no terminal", () => {
   expect(ask(TCGETS)).toBe(-ENOTTY)
   const onlyName = openFile("file", Access.Read, Open.PATH)
   expect(program.call("tty_ioctl", onlyName, FIONREAD)).toBe(-EBADF)
+})
+// All three calls land in one tick. In double seconds the first tick rounds down and the second up.
+test.each([120n, 129n])("a touch stays between two creations at %s ns past the second", (ns) => {
+  const tick = BigInt(Math.floor(Date.now() / 1000)) * 1_000_000_000n + ns
+  const made: bigint[] = []
+  let touched = 0n
+  own.create = (...given) => {
+    made.push(tick)
+    return computer.create(...given)
+  }
+  own.look = (file) => ({ ...lookedAt(computer, file), ctimeNs: tick })
+  own.setTimes = (file, access, modified) => {
+    if (modified === TIME_NOW) {
+      touched = tick
+      return 0
+    }
+    const result = computer.setTimes(file, access, modified)
+    touched = lookedAt(computer, file).mtimeNs
+    return result
+  }
+  const fd = openFile("file")
+  const now = SetTime.ATIME_NOW | SetTime.MTIME_NOW
+  expect(openFile("before", Access.Write, Open.CREAT)).toBeGreaterThanOrEqual(0)
+  expect(program.call("fd_filestat_set_times", fd, 0n, 0n, now)).toBe(0)
+  expect(openFile("after", Access.Write, Open.CREAT)).toBeGreaterThanOrEqual(0)
+  expect(touched).toBeGreaterThanOrEqual(made[0]!)
+  expect(touched).toBeLessThanOrEqual(made[1]!)
 })
 test("times that make no sense and sizes below 0 change nothing", () => {
   const fd = openFile("file")
