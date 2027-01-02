@@ -25,7 +25,10 @@ export class Waits {
   private readonly called = new Set<number>()
   /** Who has given the lock back in a call and has neither slept nor answered since, and whether it was called meanwhile. */
   private readonly awake = new Map<number, boolean>()
-  /** Who has changed the pipe and is still in that call. It calls the others before the call is over. */
+  /**
+   * Who has changed the pipe, or has cleared how much room its writers ask for, and is still in that call. It calls the others
+   * before the call is over.
+   */
   private readonly busy = new Set<number>()
   /** Who has closed the end that gives bytes. */
   private readonly left = new Set<number>()
@@ -67,6 +70,10 @@ export class Waits {
         this.left.add(this.plan.ends!)
         this.busy.delete(this.plan.ends!)
         return void this.busy.delete(actor)
+      case Saw.NEED:
+        // Whoever clears this calls the writers once it has given the lock back. Nobody else calls them until then.
+        if (b === 0) this.busy.add(actor)
+        return
       case Saw.BLOCK:
         this.block = b
         return void this.busy.add(actor)
@@ -76,6 +83,7 @@ export class Waits {
       case N.WROTE:
       case N.GOT:
       case N.BORROWED:
+      case N.RELEASED:
       case N.REFUSED:
         return void this.busy.delete(actor)
     }

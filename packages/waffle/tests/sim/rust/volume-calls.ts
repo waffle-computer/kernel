@@ -9,6 +9,7 @@ import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
+import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import type { Beside, PageCore } from "../../../kernel/core/page.ts"
 import type { Offers } from "../../../kernel/core/host-calls.ts"
@@ -38,6 +39,7 @@ import {
 } from "../disk/calls.ts"
 import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
+import { AsksOfProgram } from "./asks-of-program.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
 import { leave, onlyWaits } from "./core.ts"
 import { completed } from "./same-file.ts"
@@ -73,6 +75,7 @@ interface Saves {
   save_all(caller: number): number
   saved(caller: number, ticket: number): number
 }
+type AskDisk = (caller: number, asked: number) => number | bigint
 type Truncate = (caller: number, fd: number, size: bigint, how: number) => number | bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
@@ -183,9 +186,19 @@ class SteppedCore extends RustCore {
       }
       return [name, truncate]
     }
-    // The page opens a file through the part beside programs, which calls the second one.
-    const both = ["truncate", `${WIDE}truncate`].map(stepping)
-    this.kernel = { ...this.kernel, ...Object.fromEntries(both) } as Offers
+    // The core counts for the page alone, and hears from everybody else how often a call has asked.
+    const counting = (name: string): [string, AskDisk] => {
+      const ask = this.kernel[name] as unknown as AskDisk
+      return [name, (caller, asked) => ask(caller, this.asks ? this.asks.count++ : asked)]
+    }
+    // The page opens a file through the part beside programs, which calls the second one of each.
+    const steps = ["truncate", `${WIDE}truncate`].map(stepping)
+    const asks = ["ask_disk", `${WIDE}ask_disk`].map(counting)
+    this.kernel = {
+      ...this.kernel,
+      ...Object.fromEntries(steps),
+      ...Object.fromEntries(asks),
+    } as Offers
   }
   get endsAfterStep(): boolean {
     return this.secondStep?.isOn ?? false
@@ -198,6 +211,8 @@ class SteppedCore extends RustCore {
   override createHost(): number {
     return this.slot
   }
+  /** Only for a caller that isn't the page. */
+  asks: AsksOfProgram | undefined
 }
 /** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
 class PageAlone extends PageInRust {
@@ -252,6 +267,11 @@ function lengthened(bytes: Uint8Array, length: number): Uint8Array {
   all.set(bytes)
   return all
 }
+/** A name in an open directory, and where the next one is found. */
+export interface Listed {
+  readonly name: string
+  readonly cookie: number
+}
 /** How far the contents of a file have come. */
 interface Bringing {
   readonly file: number
@@ -259,11 +279,13 @@ interface Bringing {
   first: number
 }
 
-class CallsInRust implements Calls {
+export class CallsInRust implements Calls {
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
   private isGoingOn = false
+  /** How often the call that was over last has asked the disk Worker, as the core counts that. */
+  asked = 0
   /** What it waits for is not a page or a name but a save, which makes room. */
   private isForRoom = false
   /** The contents that a call brings which waits. */
@@ -274,10 +296,13 @@ class CallsInRust implements Calls {
   readonly pageFiles: PageFiles
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
+  private readonly watches: WatchesInRust
   private readonly rows: FileRows
   /** The process that makes the calls. */
   private readonly slot: number
   private readonly watch: CallWatch
+  /** Only for a caller that isn't the page. */
+  private readonly asks: AsksOfProgram | undefined
   private readonly opened = new Set<number>()
 
   constructor(
@@ -297,7 +322,10 @@ class CallsInRust implements Calls {
     this.watch = page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
+    this.watches = new WatchesInRust(this.page, this.slot)
     this.rows = new FileRows(tables)
+    if (owner !== PAGE_OWNER)
+      this.core.asks = this.asks = new AsksOfProgram(tables, this.watch.question)
   }
   set afterStep(step: () => void) {
     this.core.afterStep = step
@@ -314,8 +342,9 @@ class CallsInRust implements Calls {
   /** Makes a call until the disk Worker has brought all that it needs. */
   private made<T>(name: string, call: () => T | undefined, waitsForRoom = false): T | number {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
-      const answer = this.watch.made(name, () => call() ?? leave(name))
+      const answer = this.tried(name, call)
       if (answer !== BLOCK) {
+        this.asked = this.asks?.count ?? this.page.asked
         this.over()
         return answer
       }
@@ -324,6 +353,19 @@ class CallsInRust implements Calls {
     return this.watch.made(name, () => {
       throw new Error("it asks the disk Worker without end")
     })
+  }
+  /** One try. `BLOCK` when the disk Worker has to do something first. */
+  private tried<T>(name: string, call: () => T | undefined): T | number {
+    const refusal = this.asks?.hear() ?? 0
+    if (refusal !== 0) return refusal
+    const answer = this.watch.made(name, () => call() ?? this.putOff(name))
+    if (answer === BLOCK) this.asks?.asked()
+    else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
+    return answer
+  }
+  /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
+  private putOff(name: string): typeof BLOCK {
+    return this.asks?.isOfAnother ? BLOCK : leave(name)
   }
   /** What the last call needs. False when that comes later. */
   private bring(waitsForRoom: boolean): boolean {
@@ -346,7 +388,13 @@ class CallsInRust implements Calls {
   }
   /** What the disk Worker has answered is of no use to the next call. */
   private over(): void {
-    if (!this.isWaiting && !this.isGoingOn) this.watch.made("over", () => this.page.over())
+    if (this.isWaiting) return
+    this.asks?.over()
+    if (!this.isGoingOn) this.watch.made("over", () => this.page.over())
+  }
+  /** Nothing can be brought for it, and the next save may make room. */
+  get waitsForSave(): boolean {
+    return this.isWaiting && this.isForRoom
   }
   private get isAnswered(): boolean {
     return this.isForRoom ? this.watch.isSaveOver : !this.watch.isAsked
@@ -357,7 +405,19 @@ class CallsInRust implements Calls {
     this.isForRoom = false
     this.isGoingOn = true
     goOn()
+    this.callIsOver()
+  }
+  /** Whoever goes on after it has waited makes another call now, and the core counts its questions from the start. */
+  callIsOver(): void {
     this.isGoingOn = false
+    this.over()
+  }
+
+  /** Whoever waits is ended, and its next call is another one. The question stays, and the disk Worker may still answer it. */
+  giveUp(): void {
+    this.isWaiting = false
+    this.isForRoom = false
+    this.bringing = undefined
     this.over()
   }
 
@@ -478,6 +538,18 @@ class CallsInRust implements Calls {
       return result === 0 ? names : result
     })
   }
+  /** At most so many names behind this place, as a program hears them that goes on later. */
+  namesBehind(handle: number, cookie: number, most: number): readonly Listed[] | number {
+    return this.made<readonly Listed[] | number>("readdir", () => {
+      const names: Listed[] = []
+      const result = this.files.readdir(handle, cookie, (name, _ino, _type, next) => {
+        if (names.length === most) return false
+        names.push({ name, cookie: next })
+        return true
+      })
+      return result === 0 ? names : result
+    })
+  }
   /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
   stat(path: string, into: Stat): number {
     const told = this.made("stat", () => this.files.stat(path, false, into))
@@ -512,6 +584,31 @@ class CallsInRust implements Calls {
   }
   symlink(target: string, path: string): number {
     return this.made("symlink", () => this.files.symlink(target, path, AS_ITSELF))
+  }
+
+  // ---- What keeps a file in memory, and what hides a directory ----
+
+  /** The number of the watch, or -errno. */
+  beginToWatch(path: string, mask: number): number {
+    return this.made("watch", () => {
+      const opened = this.watches.open()
+      return opened < 0 ? -Math.abs(opened) : this.watches.add(path, mask)
+    })
+  }
+  stopWatching(number: number): number {
+    return this.made("unwatch", () => this.watches.remove(number))
+  }
+  /** Hides a directory behind a new volume in memory. */
+  mount(path: string, mode: number, pages: number): number {
+    return this.made("mount", () => this.lists.now({ kind: Making.MOUNT, path, mode, pages }))
+  }
+  /** Takes it away with all that is in it. */
+  unmount(path: string): number {
+    const errno = this.made("unmount", () =>
+      this.page.needing(AS_ITSELF, (core) => core.tryUnmount(path)),
+    )
+    if (errno === 0) this.page.needed.sweep()
+    return errno
   }
 }
 

@@ -12,8 +12,12 @@
 //! client's credit, and only then ends the stream as a target reset. A client that only writes
 //! never learns of the refusal, because it gets no credit for more. So the pump looks for the
 //! target's end without credit too, and once the client has returned none for [`DRAIN`] it ends the
-//! stream where it stands. The idle limit, shutdown and the loss of the client end the stream at
-//! once.
+//! stream where it stands. The idle limit and shutdown end the stream at once.
+//!
+//! What the client sent before it left still counts, as long as the target takes it. A client that
+//! takes no more is read up to its FIN frame, the end of its direction or [`DRAIN`] without a byte.
+//! With the FIN frame the upload is whole, and the stream leaves the target its [`Rest`]. Without it
+//! the target is reset.
 //!
 //! A [`Carrier`] supplies only what differs between WebSocket messages and WebTransport byte
 //! streams: how input frames arrive, how a reply and a frame are written, and the bytes in front of
@@ -52,10 +56,12 @@ use crate::admission::StreamAdmission;
 use crate::destination::Target;
 use crate::error::TcpErrorCode;
 use crate::flows::FlowCounters;
+use crate::idle::Idle;
 use crate::log::{self, Event, Logger, StreamEvent};
 use crate::policy::{self, Authorized, OpenRequest};
 use crate::protocol::{self, DRAIN, FIN_FRAME, FlowState, Frame, MAX_DATA_BYTES, OpenHeader};
 use crate::server::Relay;
+use crate::upload::{self, Rest, Upload};
 
 /// How a stream ended, once it took an admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +87,14 @@ impl End {
             End::PeerClosed(reason) | End::Reset(_, reason) | End::Protocol(reason) => reason,
             End::Lost => "carrier-loss",
         }
+    }
+
+    /// Whether the client ended the stream or kept it waiting, and not the target or the relay.
+    fn client_ended(self) -> bool {
+        matches!(
+            self,
+            DRAIN_EXPIRED | End::PeerClosed(_) | End::Protocol(_) | End::Lost
+        )
     }
 }
 
@@ -153,6 +167,8 @@ pub struct Record {
     pub destination: Option<Target>,
     pub sent: u64,
     pub received: u64,
+    /// The client left a whole upload before the target had taken it.
+    rest: Option<Rest>,
 }
 
 impl Record {
@@ -167,6 +183,7 @@ impl Record {
             destination: None,
             sent: 0,
             received: 0,
+            rest: None,
         }
     }
 
@@ -197,6 +214,20 @@ impl Record {
             reason: code.as_str(),
             duration_ms: self.started.elapsed().as_millis() as u64,
         })
+    }
+
+    /// Ends a stream whose carrier has closed: its one close event, then its admissions. What is
+    /// left of its upload is delivered first, in a task that holds neither carrier nor session.
+    pub fn close(mut self, end: End, reset_code: Option<u16>, relay: &Relay, logger: &Logger) {
+        let Some(rest) = self.rest.take() else {
+            logger.emit(Event::Close(self.event(Some(end.reason()), reset_code)));
+            return;
+        };
+        let (shutdown, logger) = (relay.shutdown.clone(), logger.clone());
+        relay.spawn(async move {
+            let end = rest.deliver(shutdown).await.err().unwrap_or(end);
+            logger.emit(Event::Close(self.event(Some(end.reason()), reset_code)));
+        });
     }
 }
 
@@ -249,8 +280,10 @@ pub async fn serve_open<C: Carrier>(
     let end = pump.run().await;
     record.sent = pump.inbox.state.handed;
     record.received = pump.inbox.state.received;
-    // The target closes now; the admissions are released after the carrier closes.
-    drop(pump);
+    // Without a rest the target closes now; the admissions are released after the carrier closes.
+    record.rest = pump
+        .rest(end)
+        .map(|(target, upload)| Rest::new(target, upload, flow, &relay.policy.limits));
     Outcome::Ended(end)
 }
 
@@ -371,6 +404,7 @@ async fn dial(peer: SocketAddr, receive_window: u32) -> Result<TcpStream, TcpErr
     let target = TcpStream::connect(peer)
         .await
         .map_err(|error| TcpErrorCode::from_dial(&error))?;
+    upload::resets_when_dropped(&target).map_err(|error| TcpErrorCode::from_dial(&error))?;
     let _ = target.set_nodelay(true);
     let keepalive = TcpKeepalive::new().with_time(Duration::from_secs(60));
     let socket = SockRef::from(&target);
@@ -427,50 +461,6 @@ fn unix_seconds() -> i64 {
         .unwrap_or_default()
 }
 
-/// The upload store: at most one receive window, allocated on the first DATA frame.
-struct Upload {
-    bytes: Vec<u8>,
-    capacity: usize,
-    start: usize,
-    len: usize,
-}
-
-impl Upload {
-    fn new(capacity: usize) -> Upload {
-        Upload {
-            bytes: Vec::new(),
-            capacity,
-            start: 0,
-            len: 0,
-        }
-    }
-
-    /// The credit ledger has already proved `data` fits.
-    fn append(&mut self, data: &[u8]) {
-        if self.bytes.is_empty() {
-            self.bytes = vec![0; self.capacity];
-        }
-        let end = (self.start + self.len) % self.capacity;
-        let first = data.len().min(self.capacity - end);
-        self.bytes[end..end + first].copy_from_slice(&data[..first]);
-        self.bytes[..data.len() - first].copy_from_slice(&data[first..]);
-        self.len += data.len();
-    }
-
-    fn slices(&self) -> (&[u8], &[u8]) {
-        let first = self.len.min(self.capacity - self.start);
-        (
-            &self.bytes[self.start..self.start + first],
-            &self.bytes[..self.len - first],
-        )
-    }
-
-    fn consume(&mut self, bytes: usize) {
-        self.start = (self.start + bytes) % self.capacity;
-        self.len -= bytes;
-    }
-}
-
 /// The receive half of the ledger, as a carrier feeds it. A DATA frame's whole declared length is
 /// charged before any of its payload is stored, so a carrier can store a frame in pieces.
 pub struct Inbox {
@@ -524,7 +514,7 @@ impl Inbox {
 
     /// Frees the store. What it held, and what still arrives, is never credited.
     fn close_upload(&mut self) {
-        self.refused = Some(self.upload.len as u64);
+        self.refused = Some(self.upload.len() as u64);
         self.upload = Upload::new(0);
     }
 
@@ -599,9 +589,11 @@ pub struct Pump<'a, C: Carrier> {
     writing: Writing,
     target_read: u64,
     turn: usize,
-    idle_timeout: Option<Duration>,
-    idle: Option<Pin<Box<Sleep>>>,
+    /// `None` when the policy sets no limit.
+    idle: Option<Idle>,
     drain: Option<Pin<Box<Sleep>>>,
+    /// The client takes no more, and how the stream ends once what it sent is read.
+    left: Option<End>,
     shutdown: Pin<Box<WaitForCancellationFutureOwned>>,
     counters: &'a FlowCounters,
 }
@@ -615,7 +607,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         relay: &Relay,
     ) -> Pump<'a, C> {
         let idle_ms = relay.policy.limits.idle_timeout_ms;
-        let idle_timeout = (idle_ms > 0).then(|| Duration::from_millis(u64::from(idle_ms)));
+        let idle = (idle_ms > 0).then(|| Idle::new(Duration::from_millis(u64::from(idle_ms))));
         Pump {
             carrier,
             target,
@@ -628,9 +620,9 @@ impl<'a, C: Carrier> Pump<'a, C> {
             writing: Writing::Open,
             target_read: 0,
             turn: 0,
-            idle: idle_timeout.map(|timeout| Box::pin(tokio::time::sleep(timeout))),
-            idle_timeout,
+            idle,
             drain: None,
+            left: None,
             shutdown: Box::pin(relay.shutdown.clone().cancelled_owned()),
             counters,
         }
@@ -670,8 +662,14 @@ impl<'a, C: Carrier> Pump<'a, C> {
         if poll_timer(&mut self.drain, cx) {
             return Poll::Ready(Step::DrainExpired);
         }
-        if poll_timer(&mut self.idle, cx) {
+        let handed = self.handed_to_kernel();
+        if let Some(idle) = self.idle.as_mut()
+            && idle.poll_over(cx, &self.target, handed).is_ready()
+        {
             return Poll::Ready(Step::Idle);
+        }
+        if self.left.is_some() {
+            return self.poll_left(cx);
         }
         if let Poll::Ready(end) = self.carrier.poll_abandoned(cx) {
             return Poll::Ready(Step::CarrierFailed(end));
@@ -693,6 +691,17 @@ impl<'a, C: Carrier> Pump<'a, C> {
             }
         }
         Poll::Pending
+    }
+
+    /// Without a client that takes anything, only its upload goes on.
+    fn poll_left(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
+        let wrote = self.poll_target_write(cx);
+        if wrote.is_ready() {
+            return wrote;
+        }
+        self.carrier
+            .poll_input(cx, &mut self.inbox)
+            .map(Step::Inbound)
     }
 
     /// Hands the next frame to the carrier once the previous one flushed: credit first, then the
@@ -754,7 +763,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         if self.target_written > 0 {
             return self.poll_written(cx, self.target_written);
         }
-        if self.inbox.upload.len == 0 {
+        if self.inbox.upload.is_empty() {
             if !self.inbox.state.remote_fin {
                 return Poll::Pending;
             }
@@ -855,6 +864,11 @@ impl<'a, C: Carrier> Pump<'a, C> {
         matches!(self.writing, Writing::Reset { .. })
     }
 
+    /// The target takes no more, whether a read or a write told it.
+    fn target_reset(&self) -> bool {
+        self.refused() || self.reading == Reading::Reset
+    }
+
     /// The largest DATA payload this stream can send: 64 KiB, or the client's whole send window
     /// when that is smaller.
     fn frame_capacity(&self) -> usize {
@@ -866,10 +880,13 @@ impl<'a, C: Carrier> Pump<'a, C> {
             Step::Inbound(received) => {
                 received?;
                 self.restart_timers();
+                if let Some(end) = self.left {
+                    return self.client_left(end);
+                }
                 Ok(())
             }
             Step::Flushed => Ok(()),
-            Step::CarrierFailed(end) => Err(end),
+            Step::CarrierFailed(end) => self.client_left(end),
             Step::TargetWrote(written) => {
                 self.inbox.upload.consume(written);
                 self.inbox.state.consume(written);
@@ -877,6 +894,8 @@ impl<'a, C: Carrier> Pump<'a, C> {
             }
             Step::UploadShut => {
                 self.writing = Writing::Shut;
+                // Should this fail, the target hears a reset and not a wrong end.
+                let _ = upload::closes_in_order(&self.target);
                 Ok(())
             }
             Step::TargetRead(frame) => {
@@ -894,13 +913,51 @@ impl<'a, C: Carrier> Pump<'a, C> {
             }
             Step::TargetWriteFailed(error) => {
                 self.upload_failed(error);
-                Ok(())
+                self.left.map_or(Ok(()), |end| self.client_left(end))
             }
             Step::Idle => Err(IDLE_TIMEOUT),
-            Step::DrainExpired if self.refused() => Err(TARGET_RESET),
-            Step::DrainExpired => Err(DRAIN_EXPIRED),
+            Step::DrainExpired => Err(self.silent_client()),
             Step::Shutdown => Err(SHUTDOWN),
         }
+    }
+
+    /// The client takes no more. The stream ends with `end` once nothing that may still come could
+    /// reach the target: behind the client's FIN frame, or when the target takes no more.
+    fn client_left(&mut self, end: End) -> Result<(), End> {
+        if self.inbox.state.remote_fin || self.target_reset() {
+            return Err(end);
+        }
+        self.left = Some(end);
+        self.restart_drain();
+        Ok(())
+    }
+
+    /// How the stream ends when its client owes something and is silent for [`DRAIN`]: the rest of
+    /// its upload once it left, credit for the answer to a refused upload, or its close behind both
+    /// FINs.
+    fn silent_client(&self) -> End {
+        if let Some(end) = self.left {
+            return end;
+        }
+        if self.refused() {
+            return TARGET_RESET;
+        }
+        DRAIN_EXPIRED
+    }
+
+    /// The target's connection and what the relay still holds of a whole upload, if `end` leaves the
+    /// target any. Otherwise the connection closes here, with a reset unless the upload's own FIN is
+    /// out.
+    fn rest(mut self, end: End) -> Option<(TcpStream, Option<Upload>)> {
+        if !self.inbox.state.remote_fin || !end.client_ended() || self.target_reset() {
+            return None;
+        }
+        if self.writing == Writing::Shut {
+            return Some((self.target, None));
+        }
+        // The kernel has these already.
+        self.inbox.upload.consume(self.target_written);
+        Some((self.target, Some(self.inbox.upload)))
     }
 
     /// What the end of the target's bytes means. A socket reports its reset once. When a write has
@@ -939,10 +996,15 @@ impl<'a, C: Carrier> Pump<'a, C> {
     }
 
     fn activity(&mut self) {
-        let (Some(idle), Some(timeout)) = (self.idle.as_mut(), self.idle_timeout) else {
-            return;
-        };
-        idle.as_mut().reset(tokio::time::Instant::now() + timeout);
+        if let Some(idle) = self.idle.as_mut() {
+            idle.active();
+        }
+    }
+
+    /// How much of the upload the relay's kernel has got so far, its FIN counted as one byte.
+    fn handed_to_kernel(&self) -> u64 {
+        let fin = u64::from(self.writing == Writing::Shut);
+        self.inbox.state.consumed + self.target_written as u64 + fin
     }
 
     /// The drain deadline starts once both FINs are handed.
@@ -1086,25 +1148,13 @@ mod tests {
     }
 
     #[test]
-    fn upload_store_wraps() {
-        let mut upload = Upload::new(8);
-        upload.append(&[1, 2, 3, 4, 5, 6]);
-        upload.consume(5);
-        upload.append(&[7, 8, 9, 10, 11]);
-        let (first, second) = upload.slices();
-        assert_eq!([first, second].concat(), vec![6, 7, 8, 9, 10, 11]);
-        upload.consume(6);
-        assert_eq!(upload.len, 0);
-    }
-
-    #[test]
     fn a_data_frame_is_charged_whole_before_its_pieces_are_stored() {
         let mut inbox = Inbox::new(FlowState::new(16_384, 16_384));
         inbox.data_start(10).unwrap();
         inbox.data(&[1; 4]);
         inbox.data(&[2; 6]);
         assert_eq!(inbox.state.received, 10);
-        assert_eq!(inbox.upload.len, 10);
+        assert_eq!(inbox.upload.len(), 10);
         // Past the window, the declared length alone is the violation.
         assert_eq!(inbox.data_start(16_384 - 9), Err(PROTOCOL));
         assert_eq!(inbox.frame(&[1]), Ok(()));

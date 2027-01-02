@@ -4,14 +4,14 @@ Check the host interface before choosing a program archive.
 
 ## Version matrix
 
-These versions belong together. They were checked on 2027-01-01.
+These versions belong together. They were checked on 2027-01-02.
 
 | Component                     | Version                                                                                                                                                                                  |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@0.0.214`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.214) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.214) |
+| Runtime                       | [`@waffle-os/runtime@0.0.215`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.215) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.215) |
 | Runtime `waffleHostInterface` | 11                                                                                                                                                                                       |
 | Program set                   | [`programs-v0.0.44`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/catalog.json), interface 11, built for runtime 0.0.213                                           |
-| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                         |
+| Waffle wasi-libc              | `waffle-v0.4.38`                                                                                                                                                                         |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                              |
 
 Don't install the program packages on npm with this runtime. Their newest bundle,
@@ -19,11 +19,9 @@ Don't install the program packages on npm with this runtime. Their newest bundle
 
 ## Signal delivery and libc
 
-Rebuild guests that install signal handlers with `waffle-v0.4.32` or later when
-using this kernel. Older libc builds can deadlock if a handler calls `close` while the
-interrupted thread holds the preopen lock. Older kernels can delay delivery
-past a system call even with the new libc. The host interface number alone
-does not tell you whether a pair has both fixes. See
+Build guests that install signal handlers with `waffle-v0.4.32` or later. A guest with an
+older libc can deadlock if a handler calls `close` while the interrupted thread holds the
+preopen lock. The host interface number doesn't tell you which libc a guest was built with. See
 [signal delivery on return](../host-abi.md#handlers-run-before-a-call-returns).
 
 ## Check a package set
