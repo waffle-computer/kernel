@@ -52,7 +52,11 @@ function lastGroup(): void {
   const next = tabOn(file.crashed(() => false))
   const value = look(next.store, "/last")
   if (errno !== -Errno.NOSPC || value !== 7 || next.disk.loss)
-    fails(FixedCheck.SAVED, "a save went past the last log group", `sync ${errno}, /last = ${value}`)
+    fails(
+      FixedCheck.SAVED,
+      "a save went past the last log group",
+      `sync ${errno}, /last = ${value}`,
+    )
 }
 
 /** The last file's log arrived without its contents. Skipping it must leave the counter exhausted. */

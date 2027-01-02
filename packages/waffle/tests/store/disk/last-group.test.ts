@@ -7,12 +7,13 @@ import { R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { hasUnsaved, isAllKept } from "../../../store/disk/unsaved.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, rescuedLater } from "../mounted.ts"
 import { LAST, numberedLog } from "../numbered-log.ts"
 import { put, valueOf } from "../one-value.ts"
-import { isContents, isLog, Recorder } from "../recorder.ts"
+import { isContents, isLog, isRoot, Recorder } from "../recorder.ts"
 import { UnreadFile } from "../unread-file.ts"
 import { expectPages, expectRemoved, expectSync, putPages } from "./checked.ts"
 
@@ -72,6 +73,38 @@ test("even a clean sync asks the disk after the last flush, including after a ch
   expect(put(next.store, "/last", 8)).toBe(FULL)
 })
 
+test("a buffered overwrite can be read but never replaces the saved bytes", () => {
+  const file = numberedLog(LAST - 1)
+  const { store, disk } = open(file)
+  putPages(store, "/data", 1)
+  const ticket = store.askSync()
+  expect(disk.commit()).toBe(0)
+  putPages(store, "/data", 2)
+  disk.save()
+  disk.answer(ticket)
+  expect(store.waitSync(ticket)).toBe(0)
+  expect(hasUnsaved(store)).toBe(true)
+  expectSync(store, FULL)
+  expectPages(store, "/data", [2])
+  expectPages(open(file.crashed(() => true)).store, "/data", [1])
+})
+
+test("a block past the last possible group neither causes a loss warning nor needs clearing", () => {
+  const file = new UnreadFile(numberedLog(LAST - 1))
+  const { store, disk } = open(file)
+  putPages(store, "/last", 1)
+  expectSync(store)
+  const { segment, at } = disk.log.place
+  const block = segment * SEGMENT_BLOCKS + at / PAGE
+  file.unread.set(block, Infinity)
+  const next = open(file)
+  expect(next.disk.volume.doubt).toBeUndefined()
+  expect(next.disk.loss).toBeUndefined()
+  expectSync(next.store, FULL)
+  expect(file.unread.has(block)).toBe(true)
+  expectPages(next.store, "/last", [1])
+})
+
 test("a skipped last group is cleared before its number is used for the final save", () => {
   const file = new Recorder(numberedLog(LAST - 2))
   const { store } = open(file)
@@ -124,7 +157,11 @@ test.each([LAST, LAST - NUMBERS_LEFT_OUT])(
       expect(disk.log.place).toEqual(before)
       expect(disk.ownSegments()).toEqual(held)
       const root = readRoot(file)!
-      expect([root[R.LOST_AFTER], root[R.LOST_SEEN], root[R.LOG_SAVED]]).toEqual([seen - 2, seen, seen])
+      expect([root[R.LOST_AFTER], root[R.LOST_SEEN], root[R.LOG_SAVED]]).toEqual([
+        seen - 2,
+        seen,
+        seen,
+      ])
     }
     expectPages(rescuedLater(file, SIZES)!, "/later", [3])
   },
@@ -143,6 +180,23 @@ test("a full skip can leave exactly one group for a new log", () => {
   expect(after.disk.loss?.seen).toBe(LAST - NUMBERS_LEFT_OUT - 1)
 })
 
+test("a reused segment can hold the last number even when the root that led to it is lost", () => {
+  const first = new Recorder(gapEndingAt(LAST - NUMBERS_LEFT_OUT - 1))
+  const trial = open(first)
+  putPages(trial.store, "/trial", 4)
+  expectSync(trial.store)
+  expect(trial.disk.log.group).toBe(LAST)
+  const left = first.after((_, write) => !isRoot(write))
+  const { store, disk } = open(left)
+  expect(disk.volume.hasGap).toBe(true)
+  const before = disk.log.place
+  expectRemoved(store, "/one")
+  expectSync(store, FULL)
+  expect(disk.log.place).toEqual(before)
+  expect(checkDisk(store, disk)).toEqual([])
+  expectPages(open(left).store, "/one", [1])
+})
+
 test("a segment the device cannot read needs the full double skip, even at the end", () => {
   const left = gapEndingAt(LAST - 2 * NUMBERS_LEFT_OUT)
   const trial = open(new MemoryFile(left))
@@ -155,9 +209,11 @@ test("a segment the device cannot read needs the full double skip, even at the e
   expectRemoved(store, "/one")
   expectSync(store, FULL)
   expect(file.refused).toBeGreaterThan(0)
+  file.unread.clear()
   expectSync(store, FULL)
   expect(disk.ownSegments()).toEqual(held)
-  expectPages(open(left).store, "/one", [1])
+  expect(checkDisk(store, disk)).toEqual([])
+  expectPages(open(file).store, "/one", [1])
 })
 
 test("empty syncs leave the first group for the first change", () => {
