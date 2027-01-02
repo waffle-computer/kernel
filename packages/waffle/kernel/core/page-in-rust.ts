@@ -8,7 +8,7 @@ import { TerminalsInRust } from "./terminals-in-rust.ts"
 import { WatchesInRust } from "./watches-in-rust.ts"
 import { ring } from "../lane/layout.ts"
 import { CommandReader } from "../tables/commands.ts"
-import { PAGE_OWNER, W, WORKER_BASE } from "../tables/layout.ts"
+import { G, PAGE_OWNER, W, WORKER_BASE } from "../tables/layout.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import type { BellOf } from "../tables/process.ts"
 import { Scheduler } from "./host/scheduler.ts"
@@ -42,6 +42,10 @@ export class PageOwner extends Scheduler {
   }
   wakeProcess(slot: number): void {
     this.page.withoutLock.wakeProcess(slot)
+  }
+  /** So many more Workers that were ended still have the memory of their program, or fewer. */
+  countLeaving(change: number): void {
+    Atomics.add(this.words, G.Leaving, change)
   }
   /** A lane also waits at its bell, including before it can run its first program. */
   wakeWorker(worker: number): void {

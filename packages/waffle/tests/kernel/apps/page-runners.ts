@@ -12,6 +12,11 @@ import type { Plan } from "./lane-page.ts"
 
 /** Takes its lock and says so. The test plays its program. */
 class PlayedRunner extends PlayedWorker {
+  /** The browser lets it go on when the page ends it, as one that stands still. */
+  isSlow = false
+  override terminate(): void {
+    if (!this.isSlow) super.terminate()
+  }
   override postMessage(setup: RunnerSetup): void {
     if (!("lane" in setup)) return
     super.postMessage({ setup })
@@ -53,6 +58,11 @@ export class PageRunners {
   /** The browser ends the Worker of this runner. */
   lose(runner: number): void {
     this.workers[runner]!.vanish()
+  }
+  /** The page ends it, and the browser does so only with `lose`. */
+  endSlowly(runner: number): void {
+    this.workers[runner]!.isSlow = true
+    this.runners.end(runner)
   }
   close(): void {
     this.ended.abort()
