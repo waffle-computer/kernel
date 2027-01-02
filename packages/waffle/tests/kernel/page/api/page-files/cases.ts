@@ -168,7 +168,11 @@ export const pageFilesCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const options = inVolume("files-last-save", { workers: { disk: takesNothing } })
+        const options = inVolume("files-last-save", {
+          workers: { disk: takesNothing },
+          // This disk refuses every retry. Leave the next owner time to open the volume and read it.
+          filesystem: { shutdownTimeoutMs: 300 },
+        })
         const { runtime } = watched(options)
         await write(runtime, "old")
         await runtime.filesystem.sync()
